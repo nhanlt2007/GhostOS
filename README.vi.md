@@ -1,14 +1,16 @@
 # GhostOS
 
-**Dùng `ghost rewind 1` để hoàn tác thay đổi tệp do AI tạo ra.**
+[![CI](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml) [![Rust](https://img.shields.io/badge/Rust-1.90%2B-b7410e?logo=rust&logoColor=white)](Cargo.toml) [![MIT License](https://img.shields.io/badge/License-MIT-26855b)](LICENSE) [![macOS / APFS CoW](https://img.shields.io/badge/macOS-APFS%20CoW-1769aa?logo=apple&logoColor=white)](docs/performance.md)
 
-GhostOS là CLI viết bằng Rust cho macOS. Trước mỗi hành động, chương trình lưu và xác minh trạng thái dự án, kể cả tệp chưa commit hoặc Git chưa theo dõi.
+**GhostOS giúp bạn hoàn tác thay đổi của AI lập trình trên macOS bằng cơ chế copy-on-write.**
+
+Trước mỗi thao tác do GhostOS thực hiện, chương trình lưu trạng thái dự án, kể cả tệp chưa commit hoặc Git chưa theo dõi. Khi AI sửa hỏng mã, xóa nhầm tệp hoặc chạy lệnh bị treo, `ghost rewind 1` dừng nhóm tiến trình đang chạy của GhostOS và khôi phục tệp về trước bước 1.
 
 [English](README.md) · [Cách chạy lại demo](docs/demo.md) · [Bảo mật](SECURITY.md) · [Hiệu năng](docs/performance.md) · [Thay đổi](CHANGELOG.md)
 
 ![Qwen viết mô-đun Rust còn thiếu, 36 test thành công và GhostOS khôi phục dự án về trước bước sửa.](docs/repair.gif)
 
-*GIF dựng từ đầu ra của một lượt chạy Ollama thật, có rút ngắn thời gian chờ. Mình chủ động tạo lỗi thiếu mô-đun trong bản sao Git tạm. Qwen nhận mô tả yêu cầu của mô-đun, sau đó đề xuất mã Rust. Khi rewind xong, lỗi E0583 xuất hiện lại đúng như trước khi sửa.*
+*Trong lượt chạy Ollama cục bộ này, `qwen2.5:7b` sửa lỗi biên dịch. GhostOS tạo snapshot APFS CoW trong **23 ms** và hoàn tác trong **3 ms**. [Chạy lại demo](docs/demo.md).*
 
 > [!WARNING]
 > **v0.4.0 là bản đánh giá trên Apple Silicon.** Chỉ thử trong bản sao riêng và giữ bản sao lưu độc lập. Rewind đưa cả thư mục được quản lý về trước bước đã chọn. Các thay đổi về sau, kể cả tệp bạn tự tạo, sẽ bị loại bỏ. Rewind không khôi phục lịch sử Git, thao tác trên ứng dụng khác hay dữ liệu đã gửi qua mạng.

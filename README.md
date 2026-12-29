@@ -1,14 +1,16 @@
 # GhostOS
 
-**Undo a local AI agent’s file changes with `ghost rewind 1`.**
+[![CI](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml) [![Rust](https://img.shields.io/badge/Rust-1.90%2B-b7410e?logo=rust&logoColor=white)](Cargo.toml) [![MIT License](https://img.shields.io/badge/License-MIT-26855b)](LICENSE) [![macOS / APFS CoW](https://img.shields.io/badge/macOS-APFS%20CoW-1769aa?logo=apple&logoColor=white)](docs/performance.md)
 
-GhostOS is a Rust CLI for macOS. It saves a verified checkpoint before each action, including files you haven’t committed or tracked in Git. Rewind restores the project to the moment before a chosen step.
+**GhostOS is a copy-on-write safety net for AI coding agents on macOS.**
+
+Before each action it runs, GhostOS checkpoints your workspace, including uncommitted and untracked files. If an edit breaks the build, a file disappears or a shell command runs away, `ghost rewind 1` stops the active GhostOS process group and restores the files from before step 1.
 
 [Tiếng Việt](README.vi.md) · [Releases](https://github.com/nhanlt2007/GhostOS/releases) · [MIT license](LICENSE) · [Demo transcript](docs/demo.md) · [Security](SECURITY.md) · [Benchmarks](docs/performance.md) · [Changelog](CHANGELOG.md)
 
 ![Qwen repairs a missing Rust module. All 36 tests pass. GhostOS rewinds one file and verifies the original state.](docs/repair.gif)
 
-*An Ollama run on a temporary copy of GhostOS with an intentionally missing module. The GIF renders the actual command output with shorter waits and an abbreviated digest. [Reproduce it locally](docs/demo.md).*
+*In this local Ollama run, `qwen2.5:7b` repairs a broken build. GhostOS takes an APFS copy-on-write snapshot in **23 ms** and rewinds the edit in **3 ms**. [Reproduce it locally](docs/demo.md).*
 
 > [!WARNING]
 > **v0.4.0 is an evaluation build for Apple Silicon.** Use a disposable copy and keep an independent backup. Rewind removes **all** later changes in the managed tree, including edits you made yourself. Git history, network requests and desktop effects stay outside the checkpoint.
