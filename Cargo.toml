@@ -1,0 +1,43 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.4.0"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/nhanlt2007/GhostOS"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+libc = "0.2"
+tempfile = "3"
+clap = { version = "4", features = ["derive", "env"] }
+portable-pty = "0.9"
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+core-foundation-sys = "0.8"
+ctrlc = "3"
+ghost-core = { path = "crates/ghost-core" }
+ghost-pty = { path = "crates/ghost-pty" }
+ghost-rewind = { path = "crates/ghost-rewind" }
+ghost-brain = { path = "crates/ghost-brain" }
+ghost-os = { path = "crates/ghost-os" }
+
+[workspace.lints.rust]
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+# Full-workspace hashing must stay practical even in the CLI development build.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3

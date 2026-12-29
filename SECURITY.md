@@ -1,0 +1,41 @@
+# Security boundaries
+
+GhostOS 0.4.0 is for evaluation in a trusted, disposable project owned by one account. Keep independent backups. Other applications running as you can read your data, change files during a scan or modify the program itself. A checkpoint gives you a recovery option for project files. It cannot contain arbitrary code.
+
+## Before you run
+
+1. Use a clean copy with no secrets, unrelated work or running writers. Do not use a home directory, mounted volume root, or a folder synchronized with a cloud service. Avoid live projects with hard links or special metadata.
+2. Keep Guarded mode enabled. Review every command and every path. Disable shell and desktop proposals by leaving `--extended` off. Even a new file can change the behavior of your next build. Never run generated code without inspection.
+3. Keep the local server on `127.0.0.1` and confirm the intended process owns its port. Choose a downloaded model and disable cloud access. The CLI sends a prompt, examples and a schema. It does not attach source files, screenshots or the UI tree. Server behavior, including logs and forwarding, is outside its control.
+4. Keep external desktop access off. The default `ax-test` uses only its own AppKit controls. If you enabled Accessibility for testing, turn it off for the hosts that no longer need it. Avoid signed-in applications during testing. An OS permission can affect every command launched by that host.
+
+## Review and release checks
+
+Use `ghost apply PLAN --sha256 DIGEST` with a digest retained from the reviewed bytes. The CLI opens a single-link regular file with no final symlink, limits the read and hashes the same buffer it parses. This option is voluntary. It cannot prove who prepared the plan or protect a compromised reviewer. Store approved plans outside the workspace.
+
+Guarded mode now asks before direct edits to selected execution settings, including Cargo manifests, build scripts, package.json, .cargo, .github and editor automation folders. Autonomous mode refuses these edits. The list is incomplete by design. Ordinary source code, new files, local build hooks and dependencies can all affect subsequent commands. The repair demo accepts only one specific Rust implementation before it compiles anything generated.
+
+Run `cargo audit --deny warnings` with [cargo-audit from RustSec](https://rustsec.org/) and a current advisory database. The release check used cargo-audit 0.23.0 and database revision `488409539`. It found no matching advisories or warnings in 117 locked packages. Repeat this check before publication. This covers known reports in that database and does not certify the source or its dependencies.
+
+## Enforcement and limits
+
+- The local client accepts only HTTP on literal `127.0.0.1` with an explicit port and `/v1`, without proxies or redirects. It bounds response size to 1 MiB, accepts 1–32 typed actions and rejects unsupported tools, incomplete replies, ambiguous paths, duplicate writes and empty replacements. Model file paths must be relative. A successful parse establishes structure only.
+- Preflight checks precede execution and actions are checked again individually. Unlisted shell commands, deletion, existing file replacement, outside paths and desktop effects need Guarded confirmation. Explicitly approved shell commands run with your user privileges and can bypass path rules, access the network or launch programs. A later failure can leave earlier actions applied.
+- Direct file operations use descriptor-relative access. Symlinks, parent traversal, hard-linked file targets and reserved components are denied. Guarded creation uses a no-replace rename. Keep other writers stopped, including during rewind. A sequence of file moves is not an atomic volume swap.
+- The PTY caps captured stdout and stderr at 1 MiB each. Timeout defaults to 30 seconds. Rewind requests cancellation of the active group through the workspace lease. Detached sessions, a force-killed runtime and effects outside the workspace are outside recovery scope.
+- Normal desktop actions require an explicit single app selection, limited to TextEdit or Calculator. The adapter checks the foreground executable and process identity for UI access. The dedicated external fixture test is separate and requires existing macOS trust. Cross-process AX behavior is unverified in this build.
+- Snapshots cover all project entries except top-level `.git` and `.ghostos`, including Git-ignored build products. Encountering a reserved entry such as `.env`, `.ssh` or a private key suffix aborts a scan. This also applies during rewind. File names cannot reliably identify secrets. Move any sensitive data to a safe location before using GhostOS.
+- Limits per tree are 2 GiB of logical file contents and 50,000 nodes. Metadata files are capped at 16 MiB, the ledger at 32 MiB and the snapshot store at 256 entries. Budget enough free space for full copies and restore staging. Shared checkpoints depend on earlier data. Archive the whole history together.
+- State directories and metadata files must be private to the owner. Newly created metadata files use mode 0600. New ledger entries and intents redact shell commands, written contents and UI arguments. File names and change lists remain visible. Snapshots contain real data. There is no encryption. Older histories may contain cleartext arguments or permissions that the new checks reject. Test upgrades on fresh copies.
+- SHA-256 verifies file contents and the ledger chain. The manifest also compares file sizes, modes, directory modes and symbolic link destinations. Ownership, extended attributes, ACLs, hard-link topology and timestamps are outside the integrity check. A writer able to replace the history can recompute it or remove a valid suffix.
+- If integrity checks fail or recovery is interrupted, stop writers and preserve both the working tree and the entire private state directory before investigating. Do not delete individual snapshots. Rewind cannot undo effects on Git history, other apps, remote systems or external paths.
+
+## Sharing a release
+
+Publish only reviewed source, documentation, the pinned demo GIF and the lockfile. Inspect the staged diff, run `python3 scripts/source-check.py` and review existing Git history separately. The script checks regular indexed files, known patterns and the SHA-256 of the single reviewed GIF. It cannot find every secret or validate the provenance of dependencies. Keep all binaries, private environment settings, checkpoints, credentials, plan files, raw logs and local reports out of the distribution.
+
+## Report a vulnerability
+
+Use [GitHub private vulnerability reporting](https://github.com/nhanlt2007/GhostOS/security/advisories/new) to contact the repository maintainer. Include the affected version, macOS version, impact and a minimal reproduction using synthetic data. Omit personal paths, real credentials, raw logs and checkpoint contents. Keep vulnerability details out of public issues.
+
+Include the exact tag or commit so the maintainer can reproduce the issue on the same build.

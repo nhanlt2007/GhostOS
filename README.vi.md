@@ -1,0 +1,72 @@
+# GhostOS
+
+**Dùng `ghost rewind 1` để hoàn tác thay đổi tệp do AI tạo ra.**
+
+GhostOS là CLI viết bằng Rust cho macOS. Trước mỗi hành động, chương trình lưu và xác minh trạng thái dự án, kể cả tệp chưa commit hoặc Git chưa theo dõi.
+
+[English](README.md) · [Cách chạy lại demo](docs/demo.md) · [Bảo mật](SECURITY.md) · [Hiệu năng](docs/performance.md) · [Thay đổi](CHANGELOG.md)
+
+![Qwen viết mô-đun Rust còn thiếu, 36 test thành công và GhostOS khôi phục dự án về trước bước sửa.](docs/repair.gif)
+
+*GIF dựng từ đầu ra của một lượt chạy Ollama thật, có rút ngắn thời gian chờ. Mình chủ động tạo lỗi thiếu mô-đun trong bản sao Git tạm. Qwen nhận mô tả yêu cầu của mô-đun, sau đó đề xuất mã Rust. Khi rewind xong, lỗi E0583 xuất hiện lại đúng như trước khi sửa.*
+
+> [!WARNING]
+> **v0.4.0 là bản đánh giá trên Apple Silicon.** Chỉ thử trong bản sao riêng và giữ bản sao lưu độc lập. Rewind đưa cả thư mục được quản lý về trước bước đã chọn. Các thay đổi về sau, kể cả tệp bạn tự tạo, sẽ bị loại bỏ. Rewind không khôi phục lịch sử Git, thao tác trên ứng dụng khác hay dữ liệu đã gửi qua mạng.
+
+## Thử ngay khi chưa có mô hình
+
+Cần Rust stable, Cargo và Xcode Command Line Tools. Nếu đã có bản chạy cục bộ, bắt đầu từ dòng cuối.
+
+```sh
+cargo build --locked --release -p ghost-cli
+cp "${CARGO_TARGET_DIR:-target}/release/ghost" ./ghost
+./ghost demo
+```
+
+Demo ngoại tuyến sửa README ở bước 1 rồi xóa nhầm `src/main.rs` ở bước 2. GhostOS phát hiện tệp bị mất, khôi phục nó và kiểm tra SHA-256. README vẫn giữ thay đổi từ bước 1.
+
+## Chạy lại đúng kịch bản trong GIF
+
+Cần Python 3, Git, Ollama và mô hình `qwen2.5:7b` đã tải. Chạy `cargo test --workspace --locked` một lần để lưu các thư viện cần thiết. Nếu cổng 11434 đang trống, mở máy chủ trong một Terminal riêng.
+
+```sh
+OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 ollama serve
+```
+
+Ở Terminal thứ hai, từ thư mục dự án, chạy lệnh sau.
+
+```sh
+python3 scripts/repair-demo.py
+```
+
+Chương trình tạo bản sao Git tạm, xác nhận lỗi, kiểm tra đúng đường dẫn và giới hạn mã Rust được phép biên dịch, đối chiếu SHA-256 của kế hoạch rồi chạy Cargo ngoại tuyến. Sau rewind, chương trình kiểm tra Git sạch, HEAD giữ nguyên và lỗi gốc trở lại. Nhấn Ctrl+C trong Terminal máy chủ khi dùng xong.
+
+## Duyệt kế hoạch riêng
+
+```sh
+project="$(mktemp -d)"
+plan="$(mktemp)"
+./ghost run "Tạo tệp demo.md với nội dung KIEM-TRA" --mode plan > "$plan"
+digest="$(shasum -a 256 "$plan" | cut -d ' ' -f 1)"
+cat "$plan"
+```
+
+Sau khi đọc và đồng ý với từng hành động, dùng `./ghost apply "$plan" --sha256 "$digest" --workspace "$project"`. GhostOS từ chối nếu nội dung khác bản đã băm. Hãy giữ tệp kế hoạch ở nơi riêng tư.
+
+- `plan` chỉ in JSON và có thể gọi mô hình cục bộ.
+- `guarded` mặc định yêu cầu xác nhận khi ghi đè, xóa, sửa cấu hình có thể thực thi mã, ghi ngoài thư mục, thao tác giao diện hoặc chạy lệnh shell ngoài danh sách. Thiếu terminal tương tác thì hành động cần xác nhận bị từ chối.
+- `autonomous` đòi hỏi bản sao CoW mới đã xác minh và có thể xóa tệp thông thường trong dự án. Chỉ dùng trên dữ liệu có thể bỏ đi.
+
+Mặc định mô hình chỉ đề xuất đọc và ghi. Lệnh shell được xác nhận chạy với quyền của tài khoản của bạn. Dữ liệu trong `.ghostos/` có thể chứa mã nguồn và bí mật. Hãy giữ kín cả kế hoạch, bản sao và log.
+
+## Kiểm tra nhanh
+
+| Lệnh | Tác dụng |
+| --- | --- |
+| `./scripts/check.sh` | Kiểm tra bản phát hành, định dạng, Clippy, test, demo và benchmark nhỏ |
+| `./ghost log --workspace "$project"` | Xem số thứ tự, thời gian và thay đổi từng bước |
+| `./AX-Check.command` | Thử ô nhập và nút trong cửa sổ AppKit riêng, không cần cấp thêm quyền |
+| `GHOST_DEADLINE=60 ./scripts/once.py demo` | Chạy một lần rồi thoát, mã 124 nếu quá hạn |
+| `python3 benches/repo.py` | Đo 5 vòng trên 5.000 tệp cục bộ |
+
+Trên máy Apple M5 Pro đã thử, với 61.967.560 byte dữ liệu, trung vị lưu mới là 646 ms và khôi phục 30 thay đổi là 339 ms. Xem [số đo và giới hạn](docs/performance.md). GhostOS được phát hành theo [giấy phép MIT](LICENSE). Các thư viện bên thứ ba và mô hình giữ giấy phép riêng. Xem [các bản phát hành](https://github.com/nhanlt2007/GhostOS/releases).

@@ -1,0 +1,1 @@
+[{"op":"WriteFile","path":"crates/ghost-core/tests/local_plan.rs","content":"//! Check the default mode.\nuse ghost_core::SafetyMode;\n#[test]\nfn defaults_to_guarded() {\n    assert_eq!(SafetyMode::default(), SafetyMode::Guarded);\n}"}]

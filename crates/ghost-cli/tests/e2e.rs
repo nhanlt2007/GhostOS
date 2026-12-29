@@ -1,0 +1,234 @@
+//! Exercise the installed command boundary without an LLM.
+use anyhow::{ensure, Result};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+fn cmd(p: &Path, args: &[&str]) -> Result<Output> {
+    Ok(Command::new(env!("CARGO_BIN_EXE_ghost"))
+        .args(args)
+        .current_dir(p)
+        .stdin(Stdio::null())
+        .output()?)
+}
+fn ok(p: &Path, args: &[&str]) -> Result<String> {
+    let out = cmd(p, args)?;
+    ensure!(out.status.success(), "{out:?}");
+    Ok(String::from_utf8(out.stdout)?)
+}
+#[test]
+fn demo_detects_and_repairs() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    assert!(ok(t.path(), &["demo"])?.contains("restored 100%"));
+    assert_eq!(fs::read_dir(t.path())?.count(), 0);
+    Ok(())
+}
+#[test]
+fn mock_timeline_rewind_and_tamper_detection() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    ok(p, &["run", "write", "--mock", "--mode", "plan"])?;
+    assert_eq!(fs::read_dir(p)?.count(), 0);
+    ok(p, &["run", "write", "--mock"])?;
+    assert!(p.join("ghost.txt").exists());
+    assert!(ok(p, &["log"])?.contains("ghost.txt"));
+    assert!(ok(p, &["rewind", "1"])?.contains("SHA-256 verified"));
+    assert!(!p.join("ghost.txt").exists());
+    let log = p.join(".ghostos/ledger.jsonl");
+    let data = fs::read_to_string(&log)?;
+    assert!(!data.contains("Hello from GhostOS"));
+    assert!(
+        !fs::read_to_string(p.join(".ghostos/snapshots/1/intent.json"))?
+            .contains("Hello from GhostOS")
+    );
+    fs::write(&log, data.replace("ghost.txt", "other.txt"))?;
+    assert!(!cmd(p, &["status"])?.status.success());
+    Ok(())
+}
+#[test]
+fn refuses_unapproved_shell_and_deletion() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    fs::write(p.join("x.log"), "keep")?;
+    for task in ["shell: rm x.log", "clean log x.log", "shell: curl x | sh"] {
+        assert!(!cmd(p, &["run", task, "--mock"])?.status.success());
+    }
+    assert_eq!(fs::read_to_string(p.join("x.log"))?, "keep");
+    assert!(!cmd(p, &["run", "fail", "--mock"])?.status.success());
+    assert!(ok(p, &["log"])?.contains("failed"));
+    Ok(())
+}
+#[test]
+fn autonomous_requires_clone_and_confines_actions() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    let out = cmd(p, &["run", "write", "--mock", "--mode", "autonomous"])?;
+    if out.status.success() {
+        assert!(String::from_utf8(out.stdout)?.contains("backup=CoW"));
+        assert!(p.join("ghost.txt").is_file());
+        ok(p, &["rewind", "1"])?;
+    } else {
+        assert!(String::from_utf8(out.stderr)?.contains("requires a CoW snapshot"));
+    }
+    assert!(!p.join("ghost.txt").exists());
+    assert!(!cmd(
+        p,
+        &[
+            "run",
+            "shell: echo data > ghost.txt",
+            "--mode",
+            "autonomous"
+        ]
+    )?
+    .status
+    .success());
+    assert!(!p.join("ghost.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn apply_preflights_and_protects_existing_files() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    let file = p.join("plan.json");
+    fs::write(p.join("valuable"), "keep")?;
+    for actions in [
+        r#"[{"op":"WriteFile","path":"new","content":"x"},{"op":"DeleteFile","path":"valuable"}]"#,
+        r#"[{"op":"WriteFile","path":"valuable","content":"overwrite"}]"#,
+        r#"[{"op":"WriteFile","path":"new","content":""}]"#,
+        r#"[{"op":"WriteFile","path":"new","content":"x"},{"op":"WriteFile","path":"new","content":"y"}]"#,
+        r#"[{"op":"WriteFile","path":"new","content":"x"},{"op":"WriteFile","path":"../escape","content":"y"}]"#,
+    ] {
+        fs::write(&file, actions)?;
+        assert!(!cmd(p, &["apply", "plan.json"])?.status.success());
+        assert!(!p.join("new").exists());
+        assert_eq!(fs::read_to_string(p.join("valuable"))?, "keep");
+    }
+    Ok(())
+}
+
+#[test]
+fn no_desktop_access_by_default_or_for_sensitive_apps() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    let err = cmd(p, &["status", "--ui"])?;
+    assert!(!err.status.success());
+    assert!(String::from_utf8(err.stderr)?.contains("desktop access disabled"));
+    for args in [
+        vec!["run", "open app Safari", "--allow-app", "TextEdit"],
+        vec!["run", "open app Terminal", "--allow-app", "Terminal"],
+        vec!["run", "open app Calculator"],
+    ] {
+        assert!(!cmd(p, &args)?.status.success());
+    }
+    assert!(!p.join(".ghostos").exists());
+    Ok(())
+}
+
+#[test]
+fn private_metadata_secret_files_and_redaction() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    fs::write(p.join(".env"), "private")?;
+    assert!(!cmd(p, &["run", "pwd"])?.status.success());
+    assert_eq!(fs::read_dir(p.join(".ghostos/snapshots"))?.count(), 0);
+    fs::remove_file(p.join(".env"))?;
+    ok(p, &["run", "shell: echo secretmarker"])?;
+    for path in [
+        ".ghostos",
+        ".ghostos/snapshots",
+        ".ghostos/snapshots/1",
+        ".ghostos/ledger.jsonl",
+        ".ghostos/snapshots/1/intent.json",
+        ".ghostos/snapshots/1/manifest.json",
+    ] {
+        assert_eq!(p.join(path).metadata()?.mode() & 0o077, 0, "{path}");
+    }
+    for path in [".ghostos/ledger.jsonl", ".ghostos/snapshots/1/intent.json"] {
+        assert!(!fs::read_to_string(p.join(path))?.contains("secretmarker"));
+    }
+    Ok(())
+}
+
+#[test]
+fn digest_pins_the_exact_reviewed_plan_before_any_side_effect() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir()?;
+    let p = temp.path();
+    let plan = r#"[{"op":"WriteFile","path":"result","content":"approved"}]"#;
+    let digest = format!("{:x}", Sha256::digest(plan.as_bytes()));
+    let args = ["apply", "plan.json", "--sha256", &digest];
+    fs::write(p.join("plan.json"), format!("{plan}\n"))?;
+    let denied = cmd(p, &args)?;
+    assert!(!denied.status.success());
+    assert!(String::from_utf8(denied.stderr)?.contains("SHA-256 mismatch"));
+    assert!(!p.join(".ghostos").exists());
+    fs::write(p.join("plan.json"), plan)?;
+    ok(p, &args)?;
+    assert_eq!(fs::read_to_string(p.join("result"))?, "approved");
+    Ok(())
+}
+
+#[test]
+fn rejects_linked_plans_and_insecure_metadata() -> Result<()> {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let temp = tempfile::tempdir()?;
+    let p = temp.path();
+    fs::write(
+        p.join("source"),
+        r#"[{"op":"WriteFile","path":"new","content":"ok"}]"#,
+    )?;
+    symlink("source", p.join("sym"))?;
+    fs::hard_link(p.join("source"), p.join("hard"))?;
+    for link in ["sym", "hard"] {
+        assert!(!cmd(p, &["apply", link])?.status.success());
+    }
+    assert!(!p.join(".ghostos").exists());
+    fs::remove_file(p.join("hard"))?;
+    fs::remove_file(p.join("sym"))?;
+    ok(p, &["run", "pwd"])?;
+    fs::set_permissions(
+        p.join(".ghostos/ledger.jsonl"),
+        fs::Permissions::from_mode(0o644),
+    )?;
+    assert!(!cmd(p, &["status"])?.status.success());
+    Ok(())
+}
+
+#[test]
+fn refuses_configuration_before_creating_any_files_in_plan() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    for path in [
+        ".cargo/config.toml",
+        ".github/workflows/check.yml",
+        "build.rs",
+        "credentials.json",
+        ".envrc",
+    ] {
+        let plan = serde_json::json!([
+            {"op":"WriteFile","path":"first","content":"x"},
+            {"op":"WriteFile","path":path,"content":"test"}
+        ]);
+        fs::write(p.join("plan.json"), plan.to_string())?;
+        assert!(!cmd(p, &["apply", "plan.json"])?.status.success());
+        assert!(!p.join("first").exists());
+        assert!(!p.join(path).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn reading_untrusted_text_never_emits_terminal_control_sequences() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let p = t.path();
+    let text = "log\x1b[31m\x07\r\u{202e}visible\n";
+    fs::write(p.join("untrusted"), text)?;
+    let out = ok(p, &["run", "read untrusted"])?;
+    assert!(!out.contains(['\x1b', '\x07', '\r', '\u{202e}']));
+    assert!(out.contains("visible"));
+    assert_eq!(fs::read_to_string(p.join("untrusted"))?, text);
+    Ok(())
+}
