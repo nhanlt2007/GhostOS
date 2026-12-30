@@ -17,31 +17,50 @@ def digest(src):
         h.update(hashlib.sha256(p.read_bytes()).digest())
     return h.digest()
 
-def measure(n, rounds, tmp):
+def state(root, structural):
+    src = root / "src"
+    assert src.is_dir() and not src.is_symlink()
+    managed = {p.name for p in root.iterdir()} - {".git", ".ghostos"}
+    if structural:
+        assert managed == {"src", "module"}
+        module = root / "module"
+        assert module.is_dir() and not module.is_symlink()
+        return digest(src), digest(module)
+    assert managed == {"src"}
+    return digest(src)
+
+def measure(n, rounds, tmp, baseline=None, structural=False):
     roots = {}
-    for name in ("Git","cp -r","GhostOS"):
+    methods = ("Baseline","GhostOS") if baseline else ("Git","cp -r","GhostOS")
+    for name in methods:
         root = tmp/name
         roots[name] = root
         src = root/"src"
         src.mkdir(parents=True)
-        for i in range(n):
+        for i in range(n - 10 if structural else n):
             (src/f"f{i}.rs").write_bytes(f"pub const N: usize = {i};\n".encode().ljust(1024,b" "))
+        if structural:
+            (root/"module").mkdir()
+            for j in range(10):
+                (root/"module"/f"m{j}.rs").write_bytes(b"// module\n".ljust(1024,b" "))
         run(root,"git","init","-q")
         run(root,"git","config","user.name","Benchmark")
         run(root,"git","config","user.email","bench@example.invalid")
         run(root,"git","config","core.hooksPath",os.devnull)
-        run(root,"git","add","src")
+        run(root,"git","add","src",*(["module"] if structural else []))
         run(root,"git","commit","-qm","base")
     rows = []
     for i in range(rounds):
         order = list(roots)
         expected = None
-        for name in order[i%3:]+order[:i%3]:
+        offset = i % len(order)
+        for name in order[offset:]+order[:offset]:
+            binary = baseline if name == "Baseline" else exe
             root = roots[name]
             src = root/"src"
             backup = tmp/"backup"
             (src/"f0.rs").write_text(f"// checkpoint {i}\n")
-            before = digest(src)
+            before = state(root, structural)
             if expected is None:
                 expected = before
             assert expected==before
@@ -52,14 +71,17 @@ def measure(n, rounds, tmp):
             elif name=="cp -r":
                 run(root,"cp","-r",src,backup)
             else:
-                result = run(root,exe,"checkpoint")
+                result = run(root,binary,"checkpoint")
                 if "cow=true reuse=false" not in result:
                     raise RuntimeError(f"Expected a fresh native clone, got {result}")
             save = time.perf_counter_ns()-start
-            for j in range(10):
-                (src/f"f{j}.rs").write_text("// modified\n")
-                (src/f"f{j+10}.rs").unlink()
-                (src/f"new{j}.rs").write_text("// added\n")
+            if structural:
+                shutil.rmtree(root/"module")
+            else:
+                for j in range(10):
+                    (src/f"f{j}.rs").write_text("// modified\n")
+                    (src/f"f{j+10}.rs").unlink()
+                    (src/f"new{j}.rs").write_text("// added\n")
             start = time.perf_counter_ns()
             if name=="Git":
                 run(root,"git","reset","--hard","HEAD")
@@ -68,12 +90,14 @@ def measure(n, rounds, tmp):
                 shutil.rmtree(src)
                 run(root,"cp","-r",backup,src)
             else:
-                run(root,exe,"rewind",result.split()[0].split("=")[1])
+                run(root,binary,"rewind",result.split()[0].split("=")[1])
             restore = time.perf_counter_ns()-start
-            assert digest(src)==expected
+            assert state(root, structural)==expected
             if backup.exists():
                 shutil.rmtree(backup)
             rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore))
+            if structural:
+                rows[-1]["scenario"] = "remove-module"
             print(n,i+1,name,f"{save/1e6:.3f} ms / {restore/1e6:.3f} ms",flush=True)
     return rows
 
@@ -90,12 +114,24 @@ if __name__=="__main__":
     ap=argparse.ArgumentParser()
     ap.add_argument("--rounds",type=int,default=10)
     ap.add_argument("--sizes",type=int,nargs="+",default=[1000,5000,10000])
-    ap.add_argument("--output",type=Path,default=Path("benchmarks/results.json"))
+    ap.add_argument("--baseline",type=Path,help="Alternate the current CLI with this older GhostOS executable instead of Git and cp")
+    ap.add_argument("--remove-module",action="store_true",help="Compare recovery after deleting a separate ten-file directory")
+    ap.add_argument("--output",type=Path)
     args=ap.parse_args()
-    assert 1<=args.rounds<=100 and all(20<=s<50000 for s in args.sizes)
+    if not 1<=args.rounds<=100 or not all(20<=s<50000 for s in args.sizes):
+        ap.error("Use 1 to 100 rounds and 20 to 49,999 files")
+    if not __debug__:
+        ap.error("Run without -O to enable independent digest verification")
+    if args.remove_module and not args.baseline:
+        ap.error("--remove-module requires --baseline")
+    if args.baseline:
+        args.baseline = args.baseline.resolve(strict=True)
+        if args.baseline.samefile(exe) or not args.output:
+            ap.error("Use a distinct --baseline binary and specify --output")
+    args.output = args.output or Path("benchmarks/results.json")
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp)))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,args.remove_module))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
     table(data)

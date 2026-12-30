@@ -10,6 +10,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
     time::Instant,
 };
 #[cfg(unix)]
@@ -53,6 +54,10 @@ fn cloned(src: &Path, dst: &Path) -> bool {
 
 /// SHA-256 of a regular file, streamed without following the final symlink.
 pub fn sha256(path: &Path) -> Result<String> {
+    let (file, meta) = open_regular(path)?;
+    stream_digest(file, meta.len())
+}
+fn open_regular(path: &Path) -> Result<(File, fs::Metadata)> {
     #[cfg(target_os = "macos")]
     let flags = libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK;
     #[cfg(windows)]
@@ -60,21 +65,20 @@ pub fn sha256(path: &Path) -> Result<String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let f = File::options().read(true).custom_flags(flags).open(path)?;
+    let meta = f.metadata()?;
     #[cfg(windows)]
-    ensure!(
-        f.metadata()?.file_attributes() & 0x400 == 0,
-        "reparse point refused"
-    );
-    ensure!(f.metadata()?.is_file(), "not a file");
-    stream_digest(f)
+    ensure!(meta.file_attributes() & 0x400 == 0, "reparse point refused");
+    ensure!(meta.is_file(), "not a file");
+    Ok((f, meta))
 }
-fn stream_digest(mut f: File) -> Result<String> {
+fn stream_digest(f: File, expected: u64) -> Result<String> {
+    ensure!(expected <= MAX_BYTES, "file exceeds snapshot limit");
     let mut hash = Sha256::new();
-    let count = io::copy(&mut (&mut f).take(MAX_BYTES + 1), &mut hash)?;
-    ensure!(count <= MAX_BYTES, "file exceeds snapshot limit");
+    let count = io::copy(&mut f.take(expected + 1), &mut hash)?;
+    ensure!(count == expected, "file length changed during scan");
     Ok(format!("{:x}", hash.finalize()))
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum Node {
     File(String, u32, u64),
     Dir(u32),
@@ -110,11 +114,6 @@ fn parallel<T: Send>(items: &mut [T], f: impl Fn(&mut T) -> Result<()> + Sync) -
         Ok(())
     })
 }
-fn add_size(total: &mut u64, size: u64) -> Result<()> {
-    *total = total.checked_add(size).context("size overflow")?;
-    ensure!(*total <= MAX_BYTES, "snapshot limit is 2 GiB");
-    Ok(())
-}
 fn metadata_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     internal_file(path, false)?
@@ -135,7 +134,7 @@ fn save_meta(path: &Path, bytes: &[u8]) -> Result<()> {
     file.sync_data()?;
     Ok(())
 }
-fn entries(root: &Path, workspace: bool) -> Result<Vec<PathBuf>> {
+fn entries(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, bool)>> {
     let mut paths = Vec::new();
     for item in fs::read_dir(root)? {
         let item = item?;
@@ -146,9 +145,19 @@ fn entries(root: &Path, workspace: bool) -> Result<Vec<PathBuf>> {
             continue;
         }
         ensure!(paths.len() < MAX_NODES, "too many entries");
-        paths.push(item.path());
+        paths.push((item.path(), item.file_type()?.is_file()));
     }
     Ok(paths)
+}
+fn mode(m: &fs::Metadata) -> u32 {
+    #[cfg(windows)]
+    {
+        u32::from(m.permissions().readonly())
+    }
+    #[cfg(unix)]
+    {
+        m.mode() & 0o7777
+    }
 }
 fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     directory(root, false)?;
@@ -156,18 +165,9 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     let dev = root.metadata()?.dev();
     let mut stack = entries(root, workspace)?;
     let mut nodes = Vec::new();
-    let mut total = 0;
+    let total = AtomicU64::new(0);
     let mut names = 0;
-    while let Some(p) = stack.pop() {
-        let m = p.symlink_metadata()?;
-        #[cfg(unix)]
-        ensure!(m.dev() == dev, "nested mount refused");
-        #[cfg(windows)]
-        ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
-        #[cfg(windows)]
-        let mode = u32::from(m.permissions().readonly());
-        #[cfg(unix)]
-        let mode = m.mode() & 0o7777;
+    while let Some((p, regular)) = stack.pop() {
         let rel = p.strip_prefix(root)?.to_owned();
         ensure!(rel.to_str().is_some(), "non-UTF8 path");
         if workspace {
@@ -176,36 +176,57 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
                 "restricted entry found. Choose a clean project workspace"
             );
         }
-        let node = if m.is_symlink() {
-            let link = fs::read_link(&p)?;
-            names += link.as_os_str().len();
-            Node::Link(link)
-        } else if m.is_dir() {
-            for child in fs::read_dir(&p)? {
-                ensure!(
-                    nodes.len() + stack.len() + 1 < MAX_NODES,
-                    "too many entries"
-                );
-                stack.push(child?.path());
-            }
-            Node::Dir(mode)
-        } else if m.is_file() {
-            add_size(&mut total, m.len())?;
-            Node::File(String::new(), mode, m.len())
+        // Directory entries are hints only. Validate regular files on the
+        // same no-follow handles used to stream their contents below.
+        let node = if regular {
+            None
         } else {
-            bail!("unsupported special file: {}", p.display())
+            let m = p.symlink_metadata()?;
+            #[cfg(unix)]
+            ensure!(m.dev() == dev, "nested mount refused");
+            #[cfg(windows)]
+            ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
+            if m.is_symlink() {
+                let link = fs::read_link(&p)?;
+                names += link.as_os_str().len();
+                Some(Node::Link(link))
+            } else if m.is_dir() {
+                for child in fs::read_dir(&p)? {
+                    ensure!(
+                        nodes.len() + stack.len() + 1 < MAX_NODES,
+                        "too many entries"
+                    );
+                    let child = child?;
+                    stack.push((child.path(), child.file_type()?.is_file()));
+                }
+                Some(Node::Dir(mode(&m)))
+            } else {
+                bail!("unsupported or changed entry: {}", p.display())
+            }
         };
         names += rel.as_os_str().len();
         ensure!(names <= MAX_INDEX / 2, "path budget exceeded");
         nodes.push((rel, node));
     }
     parallel(&mut nodes, |(p, n)| {
-        if let Node::File(hash, _, _) = n {
-            *hash = sha256(&root.join(p))?;
+        if n.is_none() {
+            let (file, meta) = open_regular(&root.join(p))?;
+            #[cfg(unix)]
+            ensure!(meta.dev() == dev, "nested mount refused");
+            let size = meta.len();
+            ensure!(
+                size <= MAX_BYTES
+                    && total.fetch_add(size, AtomicOrdering::Relaxed) <= MAX_BYTES - size,
+                "snapshot limit is 2 GiB"
+            );
+            *n = Some(Node::File(stream_digest(file, size)?, mode(&meta), size));
         }
         Ok(())
     })?;
-    Ok(nodes.into_iter().collect())
+    nodes
+        .into_iter()
+        .map(|(path, node)| Ok((path, node.context("incomplete scan")?)))
+        .collect()
 }
 // The two manifests already have a stable path order. Walk both once instead
 // of allocating another full path set and repeatedly looking up each key.
@@ -380,13 +401,7 @@ fn clone_tree(src: &Path, dst: &Path, tree: &Tree) -> Result<()> {
     }
     Ok(())
 }
-fn replicate(
-    src: &Path,
-    dst: &Path,
-    tree: &Tree,
-    workspace: bool,
-    prefer_clone: bool,
-) -> Result<bool> {
+fn replicate(src: &Path, dst: &Path, tree: &Tree, prefer_clone: bool) -> Result<bool> {
     fs::create_dir(dst)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let cow = prefer_clone && clone_tree(src, dst, tree).is_ok();
@@ -397,10 +412,41 @@ fn replicate(
             fs::remove_dir_all(dst)?;
             fs::create_dir(dst)?;
         }
-        cp(&entries(src, workspace)?, dst, false)?;
+        // Only copy the verified top-level paths requested for this stage.
+        let paths: Vec<_> = tree
+            .keys()
+            .filter(|p| p.parent() == Some(Path::new("")))
+            .map(|p| src.join(p))
+            .collect();
+        cp(&paths, dst, false)?;
     }
     ensure!(scan(dst, false)? == *tree, "copy verification failed");
     Ok(cow)
+}
+// The complete snapshot has already been verified. Structural restores
+// exchange top-level roots, so never stage unrelated subtrees.
+fn stage_roots(
+    src: &Path,
+    dst: &Path,
+    expected: &Tree,
+    roots: &BTreeSet<PathBuf>,
+    prefer_clone: bool,
+) -> Result<()> {
+    let selected: Tree = expected
+        .iter()
+        .filter(|(path, _)| {
+            path.components()
+                .next()
+                .is_some_and(|c| roots.contains(Path::new(c.as_os_str())))
+        })
+        .map(|(path, node)| (path.clone(), node.clone()))
+        .collect();
+    if selected.is_empty() {
+        fs::create_dir(dst)?;
+    } else {
+        replicate(src, dst, &selected, prefer_clone)?;
+    }
+    Ok(())
 }
 // On macOS refuse symlinks in every parent and never clobber a racing writer.
 #[cfg(target_os = "macos")]
@@ -528,7 +574,7 @@ impl Snapshot {
             !self.tree.values().any(|n| matches!(n, Node::Link(_))),
             "race refuses symlinks"
         );
-        replicate(&self.data, destination, &self.tree, false, true)
+        replicate(&self.data, destination, &self.tree, true)
     }
     /// Added, modified and removed relative file names.
     pub fn diff_files(&self) -> Result<Vec<PathBuf>> {
@@ -581,11 +627,18 @@ impl Snapshot {
     pub fn private_bytes(&self) -> Option<u64> {
         #[cfg(target_os = "macos")]
         {
-            self.tree
+            let mut sizes: Vec<_> = self
+                .tree
                 .iter()
                 .filter(|(_, n)| matches!(n, Node::File(..)))
-                .map(|(p, _)| attr(&self.data.join(p), libc::ATTR_CMNEXT_PRIVATESIZE))
-                .sum()
+                .map(|(p, _)| (p, None))
+                .collect();
+            parallel(&mut sizes, |(path, size)| {
+                *size = attr(&self.data.join(path), libc::ATTR_CMNEXT_PRIVATESIZE);
+                Ok(())
+            })
+            .ok()?;
+            sizes.into_iter().map(|(_, size)| size).sum()
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -798,13 +851,7 @@ impl Workspace {
             save_meta(&temp.path().join("base"), &serde_json::to_vec(&base)?)?;
             false
         } else {
-            replicate(
-                &self.root,
-                &temp.path().join("data"),
-                &tree,
-                true,
-                prefer_clone,
-            )?
+            replicate(&self.root, &temp.path().join("data"), &tree, prefer_clone)?
         };
         save_meta(&temp.path().join("manifest.json"), &bytes)?;
         if let Some(a) = action {
@@ -916,7 +963,7 @@ impl Workspace {
         if sparse {
             stage_files(&src, &staged, &old, &expected, &changed_files)?;
         } else {
-            replicate(&src, &staged, &expected, false, true)?;
+            stage_roots(&src, &staged, &expected, &roots, true)?;
         }
         // Preserve the pre-rewind tree until verification AND ledger commit succeed.
         let transaction = temp.keep();
@@ -1058,6 +1105,72 @@ mod tests {
             timing: None,
             status: "ok".into(),
         })
+    }
+    #[test]
+    fn stage_only_selected_subtrees_on_clone_and_copy() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        let src = root.join("src");
+        fs::create_dir_all(src.join("lib/nested"))?;
+        fs::create_dir_all(src.join("library"))?;
+        fs::write(src.join("lib/nested/a"), "preserve")?;
+        fs::write(src.join("library/b"), "ignored sibling")?;
+        fs::write(src.join("file"), "single")?;
+        let tree = scan(&src, false)?;
+        for prefer in [false, true] {
+            let dst = root.join(format!("stage-{prefer}"));
+            let roots = BTreeSet::from([
+                PathBuf::from("lib"),
+                PathBuf::from("file"),
+                PathBuf::from("added"),
+            ]);
+            stage_roots(&src, &dst, &tree, &roots, prefer)?;
+            assert_eq!(fs::read_to_string(dst.join("lib/nested/a"))?, "preserve");
+            assert_eq!(fs::read_to_string(dst.join("file"))?, "single");
+            assert!(!dst.join("library").exists());
+            assert!(!dst.join("added").exists());
+        }
+        Ok(())
+    }
+    #[test]
+    fn structural_restore_checks_even_unstaged_snapshot_files() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        let w = Workspace::lock(&root, false)?;
+        fs::create_dir(root.join("module"))?;
+        fs::write(root.join("module/lib.rs"), "original")?;
+        fs::write(root.join("keep"), "trusted")?;
+        let snap = w.snapshot()?;
+        record(&w, &snap)?;
+        fs::remove_dir_all(root.join("module"))?;
+        fs::write(snap.data_dir().join("keep"), "altered")?;
+        assert!(w.rewind_to(snap.id).is_err());
+        assert_eq!(fs::read_to_string(root.join("keep"))?, "trusted");
+        assert!(!root.join("module").exists());
+        assert_eq!(w.ledger().read()?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn scan_detects_same_length_edits_in_parallel() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        for i in 0..64 {
+            fs::write(root.join(i.to_string()), "first")?;
+        }
+        let before = scan(&root, true)?;
+        fs::write(root.join("31"), "later")?;
+        let after = scan(&root, true)?;
+        assert_eq!(changes(&before, &after), vec![PathBuf::from("31")]);
+        Ok(())
+    }
+    #[test]
+    fn mismatched_stream_length_is_rejected() -> Result<()> {
+        let tmp = tempfile::NamedTempFile::new()?;
+        fs::write(tmp.path(), b"data")?;
+        for len in [3, 5, MAX_BYTES + 1] {
+            assert!(stream_digest(File::open(tmp.path())?, len).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn roundtrip_clone_and_fallback() -> Result<()> {

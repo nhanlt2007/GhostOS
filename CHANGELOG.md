@@ -2,6 +2,8 @@
 
 ## 1.0.0 · Unreleased
 
+- Reduced filesystem calls during hashing and staged only affected top-level paths on structural rewind. Both the stored checkpoint and the restored workspace still undergo full verification.
+- Added paired CLI benchmarks and an MCP directory recovery test on macOS, Ubuntu and Windows.
 - Added `ghost diff`, an interactive disposable demo and checks against overwriting newer work during implicit rewind. MCP rewind requires a current preview revision.
 - Added `ghost ui`, explicit checkpoints, default rewind of the most recent action and bounded unified diffs.
 - Added local three-way single-file races, isolated test processes and reviewed merge.

@@ -4,6 +4,48 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Paired builds on the same host
+
+The new scanner checks file type, mode, size and mount on the same open file used for hashing. It rejects a short or overlong read. APFS private-byte queries now run in parallel. Each rewind still hashes the saved snapshot and live workspace, verifies staged content and checks the whole restored workspace.
+
+Both binaries use release builds. Each pair alternates order, starting with [08fd886](https://github.com/nhanlt2007/GhostOS/commit/08fd8862b8b5d00117b720149196e9adca0ee13b) in round one. Both timers include CLI startup. An independent digest check runs outside each timer. Ten observations per cell make the nearest-rank p99 the single slowest sample. A larger run would be needed to estimate tail latency reliably.
+
+**Ten edits, ten deletions and ten additions** · [Raw samples](benchmarks/paired.json)
+
+
+| Files | Method | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|---:|:---|---:|---:|---:|---:|
+| 1,000 | Baseline | 116.573 | 138.017 | 52.437 | 55.267 |
+| 1,000 | GhostOS | 105.524 | 151.600 | 44.776 | 46.425 |
+| 5,000 | Baseline | 485.806 | 556.414 | 206.012 | 244.431 |
+| 5,000 | GhostOS | 436.930 | 459.343 | 169.632 | 181.422 |
+| 10,000 | Baseline | 911.491 | 1019.140 | 409.189 | 461.031 |
+| 10,000 | GhostOS | 819.350 | 863.205 | 311.218 | 330.496 |
+
+Across 5,000 files the median checkpoint took 10.1% less time and rewind took 17.7% less time. At 10,000 files the reductions were 10.1% and 23.9%. The worst 1,000-file checkpoint rose from 138.017 to 151.600 ms. Neither build reached the 20 ms checkpoint or 15 ms rewind goals on these repositories.
+
+**One deleted module** · [Raw samples](benchmarks/paired-module.json)
+
+The second scenario removes a ten-file top-level directory and leaves 4,990 sibling files in a separate directory untouched. Structural recovery now stages only affected top-level paths. Changes under a single large top-level directory may still require staging that entire subtree.
+
+| Files | Method | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|---:|:---|---:|---:|---:|---:|
+| 5,000 | Baseline | 686.490 | 768.054 | 1135.348 | 1255.996 |
+| 5,000 | GhostOS | 628.518 | 686.301 | 205.322 | 216.639 |
+
+The median time to restore the missing module fell from 1,135.348 ms to 205.322 ms (5.53× faster). This comparison applies to the two builds in this scenario only.
+
+To repeat, build the previous CLI in a separate checkout of `08fd886` and save it as `../ghost-before`. Build the updated release binary at `./ghost`, then run the following commands.
+
+```sh
+python3 benchmarks/run_bench.py --baseline ../ghost-before --rounds 10 --output paired.json
+python3 benchmarks/run_bench.py --baseline ../ghost-before --rounds 10 --sizes 5000 --remove-module --output paired-module.json
+```
+
+### Earlier Git and recursive copy comparison
+
+These measurements predate the scanner changes. Compare methods within this table, since host load varied between sessions.
+
 **The 20 ms capture, 15 ms recovery and 15× speed targets were missed at all three repository sizes.** Git was fastest in this workload. GhostOS beat a full recursive copy on both operations. At 10,000 files its p50 speedups over copying were 2.27× for capture and 7.96× for restore.
 
 | Files | Method | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
@@ -49,4 +91,4 @@ Single release runs of `ghost bench` with 64 files of 65,536 bytes each, three c
 - A deterministic race tested attempted reads and writes against an original-project canary and a local socket bind. macOS blocked all three. The faster incorrect answer scored 50% and lost to a fully passing result. Cargo ran in the sandbox. pytest, npm and Linux Bubblewrap still need native integration runs.
 - The stdio test covered initialization, tool discovery, bad framing, secret filtering, denied rollback and verified opt-in rollback. A separate loopback HTTP test confirmed synthetic credentials were masked before transmission. Pattern filtering cannot guarantee zero disclosure.
 - Rust 1.85 passed workspace checks with `--no-default-features`. The full UI dependencies require Rust 1.88 or newer. Cargo installation was tested in a private prefix. The Homebrew formula has only passed syntax validation and requires a public tag. The client configuration and hook JSON parse. The hook command succeeded on a clean fixture and blocked a restricted one. Editor integrations remain untested.
-- Linux GNU and Windows GNU x86-64 passed `cargo check --workspace --all-targets` as cross-target builds. Native execution and filesystem guarantees on those hosts are unverified. See [security boundaries](SECURITY.md) before trying this build.
+- Ubuntu and Windows runners passed native Cargo tests on [PR #1](https://github.com/nhanlt2007/GhostOS/actions/runs/52710606981). Filesystem capabilities and permissions still depend on the host. See [security boundaries](SECURITY.md) before trying this build.

@@ -1,8 +1,10 @@
 """Launch the real JSON-RPC server over pipes, including malformed input and denied rewinds."""
-import json, subprocess, tempfile
+import argparse, json, os, subprocess, tempfile
 from pathlib import Path
 
-ghost = Path("ghost").resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--bin-dir", type=Path, default=Path("."))
+ghost = (parser.parse_args().bin_dir / ("ghost.exe" if os.name == "nt" else "ghost")).resolve(strict=True)
 def run(root, requests, allow=False):
     args=[ghost, "mcp"] + (["--allow-rewind"] if allow else [])
     messages = [
@@ -47,3 +49,24 @@ with tempfile.TemporaryDirectory() as tmp:
     missing, restored = run(root,[("rewind_to_step",step),rewind],True)
     assert missing is None and restored["verified"] and file.read_text()=="// before\n"
     print(f'MCP verified · checkpoint {checkpoint["elapsed_ms"]:.3f} ms · rewind {restored["elapsed_ms"]:.3f} ms')
+
+    # Exercise structural recovery over the same stdio boundary on every host.
+    folder = root / "module"
+    folder.mkdir()
+    nested = folder / "lib.rs"
+    nested.write_bytes(b"pub fn recovered() {}\n")
+    checkpoint, = run(root, [("create_checkpoint", {})])
+    step = {"step": checkpoint["step"]}
+    nested.unlink()
+    folder.rmdir()
+    preview, = run(root, [("preview_diff", step)])
+    assert preview["paths"] == 1
+    rewind = ("rewind_to_step", dict(step, confirm=True, revision=preview["revision"]))
+    file.write_bytes(b"// manual edit\n")
+    assert run(root, [rewind], True) == [None]
+    assert not folder.exists() and file.read_bytes() == b"// manual edit\n"
+    file.write_text("// before\n")
+    restored, = run(root, [rewind], True)
+    assert restored["verified"] and nested.read_bytes() == b"pub fn recovered() {}\n"
+    assert file.read_text() == "// before\n"
+    print(f'MCP directory recovery verified · rewind {restored["elapsed_ms"]:.3f} ms')

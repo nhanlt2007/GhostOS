@@ -123,8 +123,8 @@ Client references for [Claude Code](https://code.claude.com/docs/en/mcp), [Curso
 | Host | Checkpoints | Runtime verification |
 | --- | --- | --- |
 | macOS on Apple Silicon | APFS clonefile with verified copy fallback | CLI, TUI, MCP, Cargo race and local Ollama tested |
-| Linux x86-64 | FICLONE on supported filesystems, copy fallback | Cross-checked with Cargo. Race requires Bubblewrap |
-| Windows x86-64 | Verified shadow copies with exact-tree reuse | Cross-checked with Cargo. Agent writes, PTY and race execution disabled |
+| Linux x86-64 | FICLONE on supported filesystems, copy fallback | Native Ubuntu CI. Race requires Bubblewrap |
+| Windows x86-64 | Verified shadow copies with exact-tree reuse | Native Windows CI. Agent writes, PTY and race execution disabled |
 
 Keep separate backups and stop other writers. A single changed file or subtree can be swapped atomically on macOS and Linux. Multi-path recovery uses staged moves and verification. See [test results](RESULTS.md) and [security boundaries](SECURITY.md).
 

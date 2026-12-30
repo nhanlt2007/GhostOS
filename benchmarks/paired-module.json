@@ -1,0 +1,162 @@
+[
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "Baseline",
+    "snapshot_ns": 768053875,
+    "rewind_ns": 1255995958,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 620471625,
+    "rewind_ns": 201554042,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 625113083,
+    "rewind_ns": 205463917,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "Baseline",
+    "snapshot_ns": 677445875,
+    "rewind_ns": 1137294000,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "Baseline",
+    "snapshot_ns": 691953250,
+    "rewind_ns": 1105083708,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 621885625,
+    "rewind_ns": 216639000,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 615158958,
+    "rewind_ns": 202539208,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "Baseline",
+    "snapshot_ns": 662916417,
+    "rewind_ns": 1095374542,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "Baseline",
+    "snapshot_ns": 700755667,
+    "rewind_ns": 1118644208,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 628518167,
+    "rewind_ns": 203700750,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 633479750,
+    "rewind_ns": 205322375,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "Baseline",
+    "snapshot_ns": 682877667,
+    "rewind_ns": 1191641167,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "Baseline",
+    "snapshot_ns": 687114250,
+    "rewind_ns": 1226201208,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 640768750,
+    "rewind_ns": 208961458,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 650780750,
+    "rewind_ns": 202851458,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "Baseline",
+    "snapshot_ns": 686489833,
+    "rewind_ns": 1118850959,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "Baseline",
+    "snapshot_ns": 679530334,
+    "rewind_ns": 1135347791,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 686301125,
+    "rewind_ns": 208133000,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 649586375,
+    "rewind_ns": 214736000,
+    "scenario": "remove-module"
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "Baseline",
+    "snapshot_ns": 739723291,
+    "rewind_ns": 1144032917,
+    "scenario": "remove-module"
+  }
+]

@@ -35,6 +35,8 @@ jobs:
           persist-credentials: false
       - run: cargo check --locked --workspace --all-targets
       - run: cargo test --locked --workspace --no-fail-fast
+      - run: cargo build --locked -p ghost-cli
+      - run: python scripts/check-mcp.py --bin-dir target/debug
   dependencies:
     runs-on: macos-latest
     timeout-minutes: 25
