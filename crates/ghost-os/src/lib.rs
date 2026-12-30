@@ -68,22 +68,29 @@ impl Desktop {
         );
         Ok(name)
     }
+    /// Check both the selected target and backend before taking a checkpoint.
+    pub fn preflight(&self, requested: Option<&str>) -> Result<()> {
+        self.require(requested)?;
+        ensure!(cfg!(target_os = "macos"), "Accessibility requires macOS");
+        Ok(())
+    }
 }
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(not(target_os = "macos"))]
 impl UiPerception for Desktop {
     fn tree(&self) -> Result<UiNode> {
+        self.require(None)?;
         anyhow::bail!("Accessibility requires macOS")
     }
     fn click(&self, _: &str) -> Result<()> {
-        anyhow::bail!("Accessibility requires macOS")
+        self.preflight(None)
     }
     fn type_text(&self, _: &str) -> Result<()> {
-        anyhow::bail!("Accessibility requires macOS")
+        self.preflight(None)
     }
-    fn focus(&self, _: &str) -> Result<()> {
-        anyhow::bail!("Application focus requires macOS")
+    fn focus(&self, app: &str) -> Result<()> {
+        self.preflight(Some(app))
     }
 }
 

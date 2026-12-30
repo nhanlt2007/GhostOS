@@ -396,10 +396,10 @@ fn run(
     for a in &actions {
         match a {
             Action::UiFocus { app } => {
-                desktop.require(Some(app))?;
+                desktop.preflight(Some(app))?;
             }
             Action::UiClick { .. } | Action::UiType { .. } => {
-                desktop.require(None)?;
+                desktop.preflight(None)?;
             }
             _ => {}
         }

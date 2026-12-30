@@ -24,6 +24,7 @@ jobs:
           python3 scripts/repo-check.py --replay scripts/recorded-plan.json
   portability:
     strategy:
+      fail-fast: false
       matrix:
         host: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.host }}
@@ -33,7 +34,7 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo check --locked --workspace --all-targets
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
   dependencies:
     runs-on: macos-latest
     timeout-minutes: 25

@@ -116,6 +116,16 @@ fn no_desktop_access_by_default_or_for_sensitive_apps() -> Result<()> {
     let err = cmd(p, &["status", "--ui"])?;
     assert!(!err.status.success());
     assert!(String::from_utf8(err.stderr)?.contains("desktop access disabled"));
+    #[cfg(not(target_os = "macos"))]
+    for args in [
+        vec!["status", "--ui", "--allow-app", "TextEdit"],
+        vec!["run", "open app TextEdit", "--allow-app", "TextEdit"],
+    ] {
+        let out = cmd(p, &args)?;
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stderr)?.contains("Accessibility requires macOS"));
+        assert!(!p.join(".ghostos").exists());
+    }
     for args in [
         vec!["run", "open app Safari", "--allow-app", "TextEdit"],
         vec!["run", "open app Terminal", "--allow-app", "Terminal"],
