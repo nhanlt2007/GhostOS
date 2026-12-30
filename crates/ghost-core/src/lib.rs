@@ -136,15 +136,33 @@ pub fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
         "empty or reserved path"
     );
     #[cfg(windows)]
-    ensure!(
-        path.is_relative() && !path.to_string_lossy().contains(':'),
-        "relative path required"
-    );
+    {
+        // Joining onto a verbatim Windows root can normalize ".." before
+        // the ancestor checks. Validate the original components first.
+        for component in path.components() {
+            match component {
+                Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    ensure!(
+                        !name.contains(':') && !name.ends_with(['.', ' ']),
+                        "ambiguous Windows path"
+                    );
+                }
+                Component::CurDir => {}
+                _ => anyhow::bail!("relative path without traversal required"),
+            }
+        }
+    }
     let full = root.join(path);
     let mut current = PathBuf::new();
     for c in full.components() {
         ensure!(c != Component::ParentDir, "parent traversal denied");
         current.push(c);
+        // A drive or UNC prefix alone is not a directory. Inspect the
+        // volume root next, then every ancestor including the workspace.
+        if matches!(c, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&current) {
             Ok(m) => {
                 #[cfg(windows)]
@@ -512,6 +530,32 @@ impl StateLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn resolve_canonical_windows_paths_without_normalizing_traversal() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let existing = root.join("a.txt");
+        fs::write(&existing, "test")?;
+        assert_eq!(resolve(&root, Path::new("a.txt"))?, existing);
+        assert_eq!(
+            resolve(&root, Path::new("src/Cargo.toml"))?,
+            root.join("src").join("Cargo.toml")
+        );
+        for bad in [
+            r"..\outside",
+            "src/../a.txt",
+            r"\outside",
+            r"C:\outside",
+            "C:outside",
+            "a.txt:stream",
+            ".env.",
+            ".ghostos /ledger.jsonl",
+        ] {
+            assert!(resolve(&root, Path::new(bad)).is_err(), "{bad}");
+        }
+        Ok(())
+    }
     #[test]
     fn reject_unreviewed_execution_configuration() -> Result<()> {
         let t = tempfile::tempdir()?;
