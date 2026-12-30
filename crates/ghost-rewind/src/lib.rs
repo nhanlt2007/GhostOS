@@ -69,6 +69,8 @@ fn open_regular(path: &Path) -> Result<(File, fs::Metadata)> {
     #[cfg(windows)]
     ensure!(meta.file_attributes() & 0x400 == 0, "reparse point refused");
     ensure!(meta.is_file(), "not a file");
+    #[cfg(windows)]
+    ghost_core::windows::check_file(&f)?;
     Ok((f, meta))
 }
 fn stream_digest(f: File, expected: u64) -> Result<String> {
@@ -76,7 +78,14 @@ fn stream_digest(f: File, expected: u64) -> Result<String> {
     let mut hash = Sha256::new();
     let count = io::copy(&mut f.take(expected + 1), &mut hash)?;
     ensure!(count == expected, "file length changed during scan");
-    Ok(format!("{:x}", hash.finalize()))
+    // Avoid the formatter's per-byte overhead on small source files.
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        hex.push(HEX[(byte >> 4) as usize] as char);
+        hex.push(HEX[(byte & 15) as usize] as char);
+    }
+    Ok(hex)
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum Node {
@@ -96,7 +105,7 @@ const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_NODES: usize = 50_000;
 const MAX_INDEX: usize = 16 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 256;
-const WORKERS: usize = 6;
+const WORKERS: usize = 8;
 fn parallel<T: Send>(items: &mut [T], f: impl Fn(&mut T) -> Result<()> + Sync) -> Result<()> {
     if items.len() < 16 {
         return items.iter_mut().try_for_each(f);
@@ -264,8 +273,10 @@ fn compare(a: &Tree, b: &Tree) -> Delta {
         let Some((path, _)) = old.or(new) else {
             continue;
         };
-        if let Some(root) = path.components().next() {
-            out.roots.insert(root.as_os_str().into());
+        // Path order groups descendants immediately after their ancestor.
+        // A changed directory owns the moves for its entire subtree.
+        if !out.roots.last().is_some_and(|root| path.starts_with(root)) {
+            out.roots.insert(path.clone());
         }
         out.structural |= old
             .into_iter()
@@ -374,7 +385,7 @@ fn clone_tree(src: &Path, dst: &Path, tree: &Tree) -> Result<()> {
                 dirs.push((p, *mode))
             }
             Node::Link(target) => symlink(target, dst.join(p))?,
-            Node::File(..) => files.push(p),
+            Node::File(_, _, size) => files.push((p, *size)),
         }
     }
     if files.is_empty() {
@@ -386,12 +397,12 @@ fn clone_tree(src: &Path, dst: &Path, tree: &Tree) -> Result<()> {
         #[cfg(target_os = "macos")]
         ensure!(cloned(seed.path(), &target), "no APFS clone support");
     }
-    parallel(&mut files, |p| {
+    parallel(&mut files, |(p, _size)| {
         let from = src.join(*p);
         let to = dst.join(*p);
         native_clone(&from, &to)?;
         #[cfg(target_os = "macos")]
-        if matches!(tree.get(*p),Some(Node::File(_,_,size)) if *size>0) {
+        if *_size > 0 {
             ensure!(cloned(&from, &to), "clone identity mismatch");
         }
         Ok(())
@@ -423,8 +434,8 @@ fn replicate(src: &Path, dst: &Path, tree: &Tree, prefer_clone: bool) -> Result<
     ensure!(scan(dst, false)? == *tree, "copy verification failed");
     Ok(cow)
 }
-// The complete snapshot has already been verified. Structural restores
-// exchange top-level roots, so never stage unrelated subtrees.
+// Stage the minimal disjoint subtrees. Group siblings so the copy fallback
+// and clone verification use the same relative manifest, even on Windows.
 fn stage_roots(
     src: &Path,
     dst: &Path,
@@ -432,19 +443,32 @@ fn stage_roots(
     roots: &BTreeSet<PathBuf>,
     prefer_clone: bool,
 ) -> Result<()> {
-    let selected: Tree = expected
-        .iter()
-        .filter(|(path, _)| {
-            path.components()
-                .next()
-                .is_some_and(|c| roots.contains(Path::new(c.as_os_str())))
-        })
-        .map(|(path, node)| (path.clone(), node.clone()))
-        .collect();
-    if selected.is_empty() {
-        fs::create_dir(dst)?;
-    } else {
-        replicate(src, dst, &selected, prefer_clone)?;
+    let mut groups: BTreeMap<&Path, Tree> = BTreeMap::new();
+    for root in roots {
+        let parent = root.parent().context("missing parent")?;
+        for (path, node) in expected
+            .range(root.clone()..)
+            .take_while(|(p, _)| p.starts_with(root))
+        {
+            groups
+                .entry(parent)
+                .or_default()
+                .insert(path.strip_prefix(parent)?.to_owned(), node.clone());
+        }
+    }
+    fs::create_dir(dst)?;
+    for (parent, tree) in groups {
+        let dir = dst.join(parent);
+        fs::create_dir_all(&dir)?;
+        // A parent can itself contain other independently staged batches.
+        // Verify this group in isolation before moving it under that parent.
+        let tmp = TempDir::new_in(dst.parent().context("invalid stage")?)?;
+        let batch = tmp.path().join("data");
+        replicate(&src.join(parent), &batch, &tree, prefer_clone)?;
+        for entry in fs::read_dir(&batch)? {
+            let entry = entry?;
+            move_exclusive(&entry.path(), &dir.join(entry.file_name()))?;
+        }
     }
     Ok(())
 }
@@ -486,7 +510,9 @@ fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
     )?;
     Ok(())
 }
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+use ghost_core::windows::move_exclusive;
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
     ensure!(to.symlink_metadata().is_err(), "destination exists");
     fs::rename(from, to)?;
@@ -515,9 +541,13 @@ fn stage_files(
 ) -> Result<()> {
     fs::create_dir(staged)?;
     let mut batches: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut last_parent = None;
     for p in changed {
         let parent = p.parent().context("invalid relative path")?;
-        fs::create_dir_all(old.join(parent))?;
+        if last_parent != Some(parent) {
+            fs::create_dir_all(old.join(parent))?;
+            last_parent = Some(parent);
+        }
         if expected.contains_key(p) {
             batches
                 .entry(staged.join(parent))
@@ -530,13 +560,20 @@ fn stage_files(
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let mut paths = paths;
-            parallel(&mut paths, |path| {
-                let target = dest.join(path.file_name().context("missing file")?);
-                if native_clone(path, &target).is_err() {
-                    cp(std::slice::from_ref(path), &dest, false)?;
-                }
-                Ok(())
-            })?;
+            // Avoid one cp process per file on non-reflink volumes.
+            let first = &paths[0];
+            let target = dest.join(first.file_name().context("missing file")?);
+            if native_clone(first, &target).is_err() {
+                cp(&paths, &dest, false)?;
+            } else {
+                parallel(&mut paths[1..], |path| {
+                    let target = dest.join(path.file_name().context("missing file")?);
+                    if native_clone(path, &target).is_err() {
+                        cp(std::slice::from_ref(path), &dest, false)?;
+                    }
+                    Ok(())
+                })?;
+            }
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         cp(&paths, &dest, false)?;
@@ -959,10 +996,13 @@ impl Workspace {
         let staged = temp.path().join("new");
         let old = temp.path().join("old");
         fs::create_dir(&old)?;
-        let sparse = !structural && changed_files.len() <= 128;
+        let sparse = !structural;
         if sparse {
             stage_files(&src, &staged, &old, &expected, &changed_files)?;
         } else {
+            for root in &roots {
+                fs::create_dir_all(old.join(root.parent().context("missing parent")?))?;
+            }
             stage_roots(&src, &staged, &expected, &roots, true)?;
         }
         // Preserve the pre-rewind tree until verification AND ledger commit succeed.
@@ -973,19 +1013,8 @@ impl Workspace {
         let result = (|| -> Result<()> {
             // A single affected subtree can be exchanged in one filesystem operation.
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let atomic = if let Some(first) = changed_files.first() {
-                let path = if sparse {
-                    first.as_path()
-                } else {
-                    Path::new(
-                        first
-                            .components()
-                            .next()
-                            .context("empty change")?
-                            .as_os_str(),
-                    )
-                };
-                if (sparse && changed_files.len() == 1) || (!sparse && roots.len() == 1) {
+            let atomic = if let Some(path) = roots.first() {
+                if roots.len() == 1 {
                     let live = self.root.join(path);
                     let new = staged.join(path);
                     if expected.contains_key(path) && before.contains_key(path) {
@@ -1012,21 +1041,11 @@ impl Workspace {
             if !atomic {
                 for (from, to, working) in [(&self.root, &old, true), (&staged, &self.root, false)]
                 {
-                    let paths: Vec<PathBuf> = if sparse {
-                        let tree = if working { &before } else { &expected };
-                        changed_files
-                            .iter()
-                            .filter(|p| tree.contains_key(*p))
-                            .map(|p| from.join(p))
-                            .collect()
-                    } else {
-                        let tree = if working { &before } else { &expected };
-                        roots
-                            .iter()
-                            .filter(|p| tree.contains_key(*p))
-                            .map(|p| from.join(p))
-                            .collect()
-                    };
+                    let tree = if working { &before } else { &expected };
+                    let paths = roots
+                        .iter()
+                        .filter(|p| tree.contains_key(*p))
+                        .map(|p| from.join(p));
                     for p in paths {
                         let dest = to.join(p.strip_prefix(from)?);
                         move_exclusive(&p, &dest)?;
@@ -1130,6 +1149,55 @@ mod tests {
             assert!(!dst.join("library").exists());
             assert!(!dst.join("added").exists());
         }
+        Ok(())
+    }
+    #[test]
+    fn nested_directory_recovery_keeps_unmodified_siblings() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        let w = Workspace::lock(&root, false)?;
+        let src = root.join("src");
+        fs::create_dir_all(src.join("module/deep"))?;
+        fs::write(src.join("module/deep/test"), "left")?;
+        fs::write(src.join("other"), "right")?;
+        fs::write(src.join("module-copy"), "keep this inode")?;
+        #[cfg(unix)]
+        let identity = src.join("module-copy").metadata()?.ino();
+        let snap = w.snapshot()?;
+        record(&w, &snap)?;
+        fs::remove_dir_all(src.join("module"))?;
+        fs::write(src.join("module"), "type changed")?;
+        fs::write(src.join("other"), "edit")?;
+        fs::create_dir(src.join("addition"))?;
+        fs::write(root.join("extra"), "x")?;
+        w.rewind_to(1)?;
+        assert!(snap.current()?);
+        #[cfg(unix)]
+        assert_eq!(identity, src.join("module-copy").metadata()?.ino());
+        Ok(())
+    }
+    #[test]
+    fn large_file_only_restore_leaves_siblings_in_place() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        let w = Workspace::lock(&root, false)?;
+        let src = root.join("src");
+        fs::create_dir(&src)?;
+        for i in 0..132 {
+            fs::write(src.join(i.to_string()), "before")?;
+        }
+        #[cfg(unix)]
+        let identity = src.join("131").metadata()?.ino();
+        let snap = w.snapshot()?;
+        record(&w, &snap)?;
+        for i in 0..130 {
+            fs::write(src.join(i.to_string()), "after")?;
+        }
+        let event = w.rewind_to(1)?;
+        assert_eq!(event.changed_files.len(), 130);
+        assert!(snap.current()?);
+        #[cfg(unix)]
+        assert_eq!(identity, src.join("131").metadata()?.ino());
         Ok(())
     }
     #[test]

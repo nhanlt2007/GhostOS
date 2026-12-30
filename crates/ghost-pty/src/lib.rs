@@ -1,8 +1,6 @@
 //! Non-interactive PTY sessions with bounded capture and group cleanup.
 use anyhow::Result;
-#[cfg(unix)]
 use anyhow::{ensure, Context};
-#[cfg(unix)]
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{
     path::{Path, PathBuf},
@@ -46,11 +44,9 @@ pub trait Terminal {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Output>;
 }
-/// Native PTY on Unix. Each spawn creates a fresh session via setsid.
+/// Native PTY with session or Job Object cleanup.
 pub struct UnixPty;
-#[cfg(unix)]
 struct Active(std::path::PathBuf);
-#[cfg(unix)]
 impl Active {
     fn publish(root: &Path, pid: u32) -> Result<Option<Self>> {
         use std::io::Write;
@@ -66,13 +62,11 @@ impl Active {
         Ok(Some(Self(path)))
     }
 }
-#[cfg(unix)]
 impl Drop for Active {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-#[cfg(unix)]
 const MAX: usize = 1024 * 1024;
 #[cfg(unix)]
 struct Group {
@@ -192,11 +186,9 @@ impl Terminal for UnixPty {
     }
 }
 #[cfg(windows)]
-impl Terminal for UnixPty {
-    fn run(&self, _: &Path, _: &str, _: Duration, _: &dyn Fn() -> bool) -> Result<Output> {
-        anyhow::bail!("PTY unavailable on Windows")
-    }
-}
+mod windows;
+#[cfg(windows)]
+pub use windows::validate_command;
 #[cfg(all(unix, test))]
 mod tests {
     use super::*;

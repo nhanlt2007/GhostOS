@@ -14,6 +14,10 @@ Thử `ghost demo --ui` trong dự án tạm. Chọn bước 2 và nhấn Enter 
 
 Dùng `ghost checkpoint` trước khi cho trình soạn thảo sửa tệp. Mở `ghost ui` để xem diff và nhấn Enter để khôi phục. Dùng `ghost race` thử ba phương án sửa một tệp với Ollama cục bộ. Xem [cấu hình MCP và phạm vi hỗ trợ](README.md#mcp) cùng [số đo v1.0.0](RESULTS.md).
 
+### Windows
+
+Dùng thư mục dự án riêng trên NTFS cục bộ. Thử `cargo run --locked --release -p ghost-cli -- demo` trong PowerShell để kiểm tra sửa tệp và khôi phục trong thư mục tạm. Windows hỗ trợ Guarded, kế hoạch có SHA-256 và MCP. ConPTY chỉ nhận một số lệnh cơ bản. Chưa hỗ trợ `race` trên Windows. Xem [giới hạn](SECURITY.md#windows) và [số đo trên APFS](RESULTS.md#large-and-nested-workspaces).
+
 ### Demo sửa module Rust từ v0.4.0
 
 ![Qwen viết mô-đun Rust còn thiếu, 36 test thành công và GhostOS khôi phục dự án về trước bước sửa.](docs/repair.gif)

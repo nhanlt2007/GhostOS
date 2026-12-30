@@ -124,7 +124,9 @@ Client references for [Claude Code](https://code.claude.com/docs/en/mcp), [Curso
 | --- | --- | --- |
 | macOS on Apple Silicon | APFS clonefile with verified copy fallback | CLI, TUI, MCP, Cargo race and local Ollama tested |
 | Linux x86-64 | FICLONE on supported filesystems, copy fallback | Native Ubuntu CI. Race requires Bubblewrap |
-| Windows x86-64 | Verified shadow copies with exact-tree reuse | Native Windows CI. Agent writes, PTY and race execution disabled |
+| Windows x86-64 | Verified shadow copies with exact-tree reuse | Guarded file edits, reviewed plans, MCP and limited ConPTY. Race disabled |
+
+On Windows, use a private local NTFS project and run `cargo run --locked --release -p ghost-cli -- demo`. The demo works in a disposable directory. Direct writes and deletions follow the same Guarded approval policy as on Unix. ConPTY accepts `pwd`, `ls`, `ls -la`, `true`, `false` and simple ASCII `echo` messages. Other shell commands and races are refused before running a plan. See [Windows restrictions](SECURITY.md#windows).
 
 Keep separate backups and stop other writers. A single changed file or subtree can be swapped atomically on macOS and Linux. Multi-path recovery uses staged moves and verification. See [test results](RESULTS.md) and [security boundaries](SECURITY.md).
 

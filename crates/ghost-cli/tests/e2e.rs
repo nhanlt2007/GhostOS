@@ -1,5 +1,4 @@
 //! Exercise the installed command boundary without an LLM.
-#![cfg(unix)]
 use anyhow::{ensure, Result};
 use std::{
     fs,
@@ -137,6 +136,7 @@ fn no_desktop_access_by_default_or_for_sensitive_apps() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn private_metadata_secret_files_and_redaction() -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -182,6 +182,7 @@ fn digest_pins_the_exact_reviewed_plan_before_any_side_effect() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_linked_plans_and_insecure_metadata() -> Result<()> {
     use std::os::unix::fs::{symlink, PermissionsExt};
@@ -313,5 +314,55 @@ fn empty_timeline_offers_disposable_demo_without_creating_state() -> Result<()> 
     let root = tmp.path();
     assert!(ok(root, &["ui", "--once"])?.contains("ghost demo --ui"));
     assert!(!root.join(".ghostos").exists());
+    Ok(())
+}
+
+#[test]
+fn nested_agent_write_then_rewind() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let p = tmp.path();
+    fs::create_dir(p.join("src"))?;
+    fs::write(p.join("src/keep.rs"), "existing")?;
+    fs::write(
+        p.join("plan.json"),
+        r#"[{"op":"WriteFile","path":"src/新/lib.rs","content":"guarded"}]"#,
+    )?;
+    ok(p, &["apply", "plan.json"])?;
+    assert_eq!(fs::read_to_string(p.join("src/新/lib.rs"))?, "guarded");
+    ok(p, &["rewind"])?;
+    assert!(!p.join("src/新").exists());
+    assert_eq!(fs::read_to_string(p.join("src/keep.rs"))?, "existing");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_junctions_and_unsupported_actions_before_edit() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let p = tmp.path();
+    fs::write(
+        p.join("plan.json"),
+        r#"[{"op":"WriteFile","path":"new","content":"edit"},{"op":"RunShell","command":"unsupported.exe"}]"#,
+    )?;
+    assert!(!cmd(p, &["apply", "plan.json"])?.status.success());
+    assert!(!p.join("new").exists());
+    ensure!(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(p.join("link"))
+            .arg(outside.path())
+            .status()?
+            .success(),
+        "could not create disposable test junction"
+    );
+    fs::write(
+        p.join("plan.json"),
+        r#"[{"op":"WriteFile","path":"link/out","content":"edit"}]"#,
+    )?;
+    assert!(!cmd(p, &["apply", "plan.json"])?.status.success());
+    assert!(!cmd(p, &["checkpoint"])?.status.success());
+    assert!(!outside.path().join("out").exists());
+    fs::remove_dir(p.join("link"))?;
     Ok(())
 }

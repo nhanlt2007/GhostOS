@@ -1,0 +1,162 @@
+[
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "Baseline",
+    "snapshot_ns": 844473416,
+    "rewind_ns": 1570899542,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 662198500,
+    "rewind_ns": 214720042,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 638015667,
+    "rewind_ns": 197067959,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "Baseline",
+    "snapshot_ns": 732613958,
+    "rewind_ns": 1480264459,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "Baseline",
+    "snapshot_ns": 761344375,
+    "rewind_ns": 1426798375,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 679425417,
+    "rewind_ns": 207514417,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 649712750,
+    "rewind_ns": 203392166,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "Baseline",
+    "snapshot_ns": 787103166,
+    "rewind_ns": 1486006042,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "Baseline",
+    "snapshot_ns": 765873125,
+    "rewind_ns": 1650732667,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 756489333,
+    "rewind_ns": 213346958,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 769935875,
+    "rewind_ns": 206531708,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "Baseline",
+    "snapshot_ns": 835044042,
+    "rewind_ns": 1385951166,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "Baseline",
+    "snapshot_ns": 847690666,
+    "rewind_ns": 1636583500,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 710329959,
+    "rewind_ns": 204197959,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 726400167,
+    "rewind_ns": 198348250,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "Baseline",
+    "snapshot_ns": 810004416,
+    "rewind_ns": 1553689792,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "Baseline",
+    "snapshot_ns": 811776334,
+    "rewind_ns": 1555674750,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 682235916,
+    "rewind_ns": 201525167,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 691095041,
+    "rewind_ns": 211293625,
+    "scenario": "remove-nested-module"
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "Baseline",
+    "snapshot_ns": 810492166,
+    "rewind_ns": 1593007250,
+    "scenario": "remove-nested-module"
+  }
+]

@@ -9,9 +9,14 @@ def run(directory, *args):
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
     return subprocess.check_output(args, cwd=directory, env=env, timeout=300, text=True)
 
-def digest(src):
+def digest(src, nested=False):
     h = hashlib.sha256()
     for p in sorted(src.iterdir()):
+        if nested and p.name=="module":
+            assert p.is_dir() and not p.is_symlink()
+            h.update(b"module/")
+            h.update(digest(p))
+            continue
         assert p.is_file() and not p.is_symlink()
         h.update(p.name.encode())
         h.update(hashlib.sha256(p.read_bytes()).digest())
@@ -21,6 +26,9 @@ def state(root, structural):
     src = root / "src"
     assert src.is_dir() and not src.is_symlink()
     managed = {p.name for p in root.iterdir()} - {".git", ".ghostos"}
+    if structural == "nested":
+        assert managed == {"src"} and (src/"module").is_dir()
+        return digest(src, nested=True)
     if structural:
         assert managed == {"src", "module"}
         module = root / "module"
@@ -40,14 +48,15 @@ def measure(n, rounds, tmp, baseline=None, structural=False):
         for i in range(n - 10 if structural else n):
             (src/f"f{i}.rs").write_bytes(f"pub const N: usize = {i};\n".encode().ljust(1024,b" "))
         if structural:
-            (root/"module").mkdir()
+            module = (src if structural == "nested" else root) / "module"
+            module.mkdir()
             for j in range(10):
-                (root/"module"/f"m{j}.rs").write_bytes(b"// module\n".ljust(1024,b" "))
+                (module/f"m{j}.rs").write_bytes(b"// module\n".ljust(1024,b" "))
         run(root,"git","init","-q")
         run(root,"git","config","user.name","Benchmark")
         run(root,"git","config","user.email","bench@example.invalid")
         run(root,"git","config","core.hooksPath",os.devnull)
-        run(root,"git","add","src",*(["module"] if structural else []))
+        run(root,"git","add","src",*(["module"] if structural and structural != "nested" else []))
         run(root,"git","commit","-qm","base")
     rows = []
     for i in range(rounds):
@@ -76,7 +85,7 @@ def measure(n, rounds, tmp, baseline=None, structural=False):
                     raise RuntimeError(f"Expected a fresh native clone, got {result}")
             save = time.perf_counter_ns()-start
             if structural:
-                shutil.rmtree(root/"module")
+                shutil.rmtree((src if structural == "nested" else root)/"module")
             else:
                 for j in range(10):
                     (src/f"f{j}.rs").write_text("// modified\n")
@@ -97,7 +106,7 @@ def measure(n, rounds, tmp, baseline=None, structural=False):
                 shutil.rmtree(backup)
             rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore))
             if structural:
-                rows[-1]["scenario"] = "remove-module"
+                rows[-1]["scenario"] = "remove-nested-module" if structural == "nested" else "remove-module"
             print(n,i+1,name,f"{save/1e6:.3f} ms / {restore/1e6:.3f} ms",flush=True)
     return rows
 
@@ -115,15 +124,17 @@ if __name__=="__main__":
     ap.add_argument("--rounds",type=int,default=10)
     ap.add_argument("--sizes",type=int,nargs="+",default=[1000,5000,10000])
     ap.add_argument("--baseline",type=Path,help="Alternate the current CLI with this older GhostOS executable instead of Git and cp")
-    ap.add_argument("--remove-module",action="store_true",help="Compare recovery after deleting a separate ten-file directory")
+    scenarios=ap.add_mutually_exclusive_group()
+    scenarios.add_argument("--nested-module",action="store_true",help="Delete src/module while keeping its siblings")
+    scenarios.add_argument("--remove-module",action="store_true",help="Compare recovery after deleting a separate ten-file directory")
     ap.add_argument("--output",type=Path)
     args=ap.parse_args()
     if not 1<=args.rounds<=100 or not all(20<=s<50000 for s in args.sizes):
         ap.error("Use 1 to 100 rounds and 20 to 49,999 files")
     if not __debug__:
         ap.error("Run without -O to enable independent digest verification")
-    if args.remove_module and not args.baseline:
-        ap.error("--remove-module requires --baseline")
+    if (args.remove_module or args.nested_module) and not args.baseline:
+        ap.error("Directory scenarios require --baseline")
     if args.baseline:
         args.baseline = args.baseline.resolve(strict=True)
         if args.baseline.samefile(exe) or not args.output:
@@ -132,6 +143,6 @@ if __name__=="__main__":
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,args.remove_module))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
     table(data)

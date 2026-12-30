@@ -1,0 +1,282 @@
+[
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "Baseline",
+    "snapshot_ns": 1118672583,
+    "rewind_ns": 420232500
+  },
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 1112227166,
+    "rewind_ns": 314050583
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 886747708,
+    "rewind_ns": 234412292
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "Baseline",
+    "snapshot_ns": 999909667,
+    "rewind_ns": 249402583
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "Baseline",
+    "snapshot_ns": 885834000,
+    "rewind_ns": 292520041
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 753932458,
+    "rewind_ns": 247033125
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 929640833,
+    "rewind_ns": 271040416
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "Baseline",
+    "snapshot_ns": 1045035375,
+    "rewind_ns": 257946208
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "Baseline",
+    "snapshot_ns": 859285125,
+    "rewind_ns": 268246833
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 776626000,
+    "rewind_ns": 254269792
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 832112333,
+    "rewind_ns": 227559291
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "Baseline",
+    "snapshot_ns": 912550583,
+    "rewind_ns": 337020792
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "Baseline",
+    "snapshot_ns": 932851792,
+    "rewind_ns": 269828750
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 689700042,
+    "rewind_ns": 223176292
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 955742958,
+    "rewind_ns": 251662625
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "Baseline",
+    "snapshot_ns": 944445958,
+    "rewind_ns": 263872000
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "Baseline",
+    "snapshot_ns": 905602333,
+    "rewind_ns": 249875667
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 803126500,
+    "rewind_ns": 255440250
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 833186667,
+    "rewind_ns": 263112250
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "Baseline",
+    "snapshot_ns": 978515625,
+    "rewind_ns": 264494792
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "Baseline",
+    "snapshot_ns": 1921697417,
+    "rewind_ns": 622929458
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 1506116709,
+    "rewind_ns": 486657334
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 1446956958,
+    "rewind_ns": 390188250
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "Baseline",
+    "snapshot_ns": 1838998417,
+    "rewind_ns": 552823208
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "Baseline",
+    "snapshot_ns": 1687583625,
+    "rewind_ns": 637052750
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 1826203167,
+    "rewind_ns": 521192167
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 1625687334,
+    "rewind_ns": 442351417
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "Baseline",
+    "snapshot_ns": 1650641042,
+    "rewind_ns": 662233833
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "Baseline",
+    "snapshot_ns": 1862201708,
+    "rewind_ns": 845641125
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 1620686667,
+    "rewind_ns": 447715833
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 1516790875,
+    "rewind_ns": 542021875
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "Baseline",
+    "snapshot_ns": 1714495000,
+    "rewind_ns": 578089500
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "Baseline",
+    "snapshot_ns": 1608531959,
+    "rewind_ns": 503734541
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 1434390458,
+    "rewind_ns": 563519750
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 1585474875,
+    "rewind_ns": 509214792
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "Baseline",
+    "snapshot_ns": 1997948000,
+    "rewind_ns": 657354292
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "Baseline",
+    "snapshot_ns": 1858533292,
+    "rewind_ns": 492754250
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 1448956167,
+    "rewind_ns": 464127291
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 1359603958,
+    "rewind_ns": 428583917
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "Baseline",
+    "snapshot_ns": 1870383958,
+    "rewind_ns": 641827208
+  }
+]

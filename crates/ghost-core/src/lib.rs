@@ -1,5 +1,7 @@
 //! Action protocol, conservative execution policy and hash-linked timeline.
 pub mod firewall;
+#[cfg(windows)]
+pub mod windows;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -143,10 +145,7 @@ pub fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
             match component {
                 Component::Normal(name) => {
                     let name = name.to_string_lossy();
-                    ensure!(
-                        !name.contains(':') && !name.ends_with(['.', ' ']),
-                        "ambiguous Windows path"
-                    );
+                    ensure!(windows::valid_component(&name), "ambiguous Windows path");
                 }
                 Component::CurDir => {}
                 _ => anyhow::bail!("relative path without traversal required"),
@@ -399,6 +398,8 @@ pub fn internal_file(path: &Path, create: bool) -> Result<File> {
         file.metadata()?.file_attributes() & 0x400 == 0,
         "reparse point refused"
     );
+    #[cfg(windows)]
+    windows::check_file(&file)?;
     let m = file.metadata()?;
     ensure!(m.is_file(), "invalid metadata file");
     #[cfg(unix)]
@@ -549,6 +550,9 @@ mod tests {
             r"C:\outside",
             "C:outside",
             "a.txt:stream",
+            "GHOSTO~1/history",
+            "con.txt",
+            "lPt1",
             ".env.",
             ".ghostos /ledger.jsonl",
         ] {

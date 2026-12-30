@@ -2,6 +2,9 @@
 
 ## 1.0.0 · Unreleased
 
+- Restored nested directories independently from unchanged siblings. Added paired APFS benchmarks for large workspaces and nested module deletion.
+- Added guarded Windows file operations, reviewed plans, a restricted ConPTY command runner and native NTFS tests. Windows race execution remains disabled.
+
 - Reduced filesystem calls during hashing and staged only affected top-level paths on structural rewind. Both the stored checkpoint and the restored workspace still undergo full verification.
 - Added paired CLI benchmarks and an MCP directory recovery test on macOS, Ubuntu and Windows.
 - Added `ghost diff`, an interactive disposable demo and checks against overwriting newer work during implicit rewind. MCP rewind requires a current preview revision.

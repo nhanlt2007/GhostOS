@@ -313,6 +313,10 @@ pub(super) fn run(
         matches!(models.len(), 1..=3),
         "select one to three model names"
     );
+    ensure!(
+        cfg!(unix),
+        "race requires an isolated test runner on this host"
+    );
     suite(root)?;
     let w = Workspace::lock(root, false)?;
     let mut prompt = task.to_string();

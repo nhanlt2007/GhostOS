@@ -4,7 +4,38 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
-### Paired builds on the same host
+### Large and nested workspaces
+
+These 60 measurements alternate the current build with [f55204a](https://github.com/nhanlt2007/GhostOS/commit/f55204ae198f3f762d440841b7f24eb550af9223) on the same APFS volume. Each row has ten observations. The nearest-rank p99 is the slowest of ten. Compare results within each pair because machine load varied substantially between sessions.
+
+**Thirty changed paths** · [Raw timings](benchmarks/large.json)
+
+| Files | Method | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|---:|:---|---:|---:|---:|---:|
+| 5,000 | Baseline | 932.852 | 1118.673 | 264.495 | 420.233 |
+| 5,000 | GhostOS | 832.112 | 1112.227 | 251.663 | 314.051 |
+| 10,000 | Baseline | 1838.998 | 1997.948 | 622.929 | 845.641 |
+| 10,000 | GhostOS | 1506.117 | 1826.203 | 464.127 | 563.520 |
+
+The current build runs up to eight workers per batch, avoids a second manifest lookup per cloned file and batches staging by directory. At 10,000 files the median checkpoint dropped 18.1% and rewind dropped 25.5%. Both still exceed the latency goals.
+
+**Deleting src/module** · [Raw timings](benchmarks/nested.json)
+
+| Files | Method | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|---:|:---|---:|---:|---:|---:|
+| 5,000 | Baseline | 810.004 | 847.691 | 1553.690 | 1650.733 |
+| 5,000 | GhostOS | 682.236 | 769.936 | 204.198 | 214.720 |
+
+This case removes ten files inside a nested directory alongside 4,990 other source files. The earlier build staged all of `src`. The new build stages the missing subtree alone and still verifies the whole workspace. Median rewind was 7.61× faster in this case. Multi-path moves can still be interrupted. Stop other writers before recovery.
+
+To reproduce, use a release build of `f55204a` at `../ghost-before` and the current release build at `./ghost`.
+
+```sh
+python3 benchmarks/run_bench.py --baseline ../ghost-before --rounds 10 --sizes 5000 10000 --output large.json
+python3 benchmarks/run_bench.py --baseline ../ghost-before --rounds 10 --sizes 5000 --nested-module --output nested.json
+```
+
+### Earlier paired builds on the same host
 
 The new scanner checks file type, mode, size and mount on the same open file used for hashing. It rejects a short or overlong read. APFS private-byte queries now run in parallel. Each rewind still hashes the saved snapshot and live workspace, verifies staged content and checks the whole restored workspace.
 

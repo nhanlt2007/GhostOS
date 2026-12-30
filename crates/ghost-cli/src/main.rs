@@ -395,6 +395,8 @@ fn run(
     }
     for a in &actions {
         match a {
+            #[cfg(windows)]
+            Action::RunShell { command } => ghost_pty::validate_command(command)?,
             Action::UiFocus { app } => {
                 desktop.preflight(Some(app))?;
             }
