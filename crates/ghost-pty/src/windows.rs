@@ -86,15 +86,20 @@ impl Terminal for UnixPty {
         let cwd = cwd.canonicalize()?;
         let system = system_directory()?;
         let shell = system.join("cmd.exe");
-        let job = job()?;
-        let pair = native_pty_system().openpty(PtySize {
-            rows: 32,
-            cols: 120,
-            pixel_width: 0,
-            pixel_height: 0,
-        })?;
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
+        let job = job().context("configure Windows job")?;
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 32,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .context("open ConPTY")?;
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .context("open ConPTY reader")?;
+        let mut writer = pair.master.take_writer().context("open ConPTY writer")?;
         let mut cmd = CommandBuilder::new(&shell);
         cmd.env_clear();
         cmd.env(
@@ -107,7 +112,10 @@ impl Terminal for UnixPty {
         cmd.cwd(&cwd);
         // Disable AutoRun. Supply no input until the process is contained.
         cmd.args(["/d", "/q", "/v:off", "/k"]);
-        let mut child = pair.slave.spawn_command(cmd)?;
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .context("start Windows command interpreter")?;
         let assigned = child.as_raw_handle().is_some_and(|process| {
             // SAFETY: both handles are owned and still live here.
             unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) != 0 }
@@ -116,7 +124,7 @@ impl Terminal for UnixPty {
             let error = io::Error::last_os_error();
             let _ = child.kill();
             let _ = child.wait();
-            return Err(error.into());
+            return Err(error).context("assign terminal to Windows job");
         }
         let pid = child.process_id().context("missing Windows PID")?;
         let _active = Active::publish(&cwd, pid)?;
@@ -134,8 +142,10 @@ impl Terminal for UnixPty {
             Ok(data)
         });
         if !cancel() && start.elapsed() < limit {
-            write!(writer, "{line}\rexit %errorlevel%\r")?;
-            writer.flush()?;
+            // portable-pty requests PSEUDOCONSOLE_INHERIT_CURSOR. This
+            // headless terminal starts at row 1, column 1.
+            write!(writer, "\x1b[1;1R{line}\rexit %errorlevel%\r").context("send ConPTY input")?;
+            writer.flush().context("flush ConPTY input")?;
         }
         let (exit_code, timed_out, cancelled) = loop {
             if cancel() {
@@ -152,10 +162,11 @@ impl Terminal for UnixPty {
         drop(job);
         drop(writer);
         drop(pair);
-        child.wait()?;
+        child.wait().context("wait for Windows terminal")?;
         let data = pump
             .join()
-            .map_err(|_| anyhow::anyhow!("terminal reader failed"))??;
+            .map_err(|_| anyhow::anyhow!("terminal reader failed"))?
+            .context("read ConPTY output")?;
         Ok(Output {
             stdout: String::from_utf8_lossy(&data).into_owned(),
             stderr: String::new(),
@@ -179,12 +190,21 @@ mod tests {
             UnixPty.run(dir.path(), text, timeout, &|| stop)
         };
         let limit = Duration::from_secs(10);
-        let out = run("echo ghost-check", limit, false)?;
+        let out = run("echo ghost-check", limit, false).context("echo")?;
         assert!(out.stdout.contains("ghost-check"));
         assert_eq!(out.exit_code, 0);
-        assert_eq!(run("false", limit, false)?.exit_code, 1);
-        assert!(run("pwd", Duration::ZERO, false)?.timed_out);
-        assert!(run("pwd", limit, true)?.cancelled);
+        assert_eq!(
+            run("false", limit, false)
+                .context("nonzero status")?
+                .exit_code,
+            1
+        );
+        assert!(
+            run("pwd", Duration::ZERO, false)
+                .context("timeout")?
+                .timed_out
+        );
+        assert!(run("pwd", limit, true).context("cancel")?.cancelled);
         assert!(run("echo ok & dir", limit, false).is_err());
         assert!(!dir.path().join(".ghostos/active.pid").exists());
         Ok(())

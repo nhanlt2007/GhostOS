@@ -385,8 +385,24 @@ fn digest(record: &StepRecord, previous: &str) -> Result<String> {
 }
 /// Open a private single-link metadata file without following its final component.
 pub fn internal_file(path: &Path, create: bool) -> Result<File> {
+    open_metadata(path, create, false)
+}
+
+/// Publish an active process ID. Validate the handle before truncating stale data.
+pub fn publish_pid(path: &Path, pid: u32) -> Result<()> {
+    // Windows append-only handles cannot change the end of file.
+    let mut file = open_metadata(path, true, true)?;
+    file.set_len(0)?;
+    write!(file, "{pid}")?;
+    Ok(())
+}
+
+fn open_metadata(path: &Path, create: bool, rewrite: bool) -> Result<File> {
     let mut opt = OpenOptions::new();
-    opt.read(true).append(create).create(create);
+    opt.read(true)
+        .write(rewrite)
+        .append(create && !rewrite)
+        .create(create);
     #[cfg(unix)]
     opt.mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);

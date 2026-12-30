@@ -49,16 +49,13 @@ pub struct UnixPty;
 struct Active(std::path::PathBuf);
 impl Active {
     fn publish(root: &Path, pid: u32) -> Result<Option<Self>> {
-        use std::io::Write;
         let meta = root.join(".ghostos");
         if !meta.try_exists()? {
             return Ok(None);
         }
         ghost_core::private_dir(&meta, false)?;
         let path = meta.join("active.pid");
-        let mut f = ghost_core::internal_file(&path, true)?;
-        f.set_len(0)?;
-        write!(f, "{pid}")?;
+        ghost_core::publish_pid(&path, pid).context("publish active terminal PID")?;
         Ok(Some(Self(path)))
     }
 }
@@ -66,6 +63,19 @@ impl Drop for Active {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+#[test]
+fn replaces_stale_pid_and_removes_it_on_drop() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let meta = root.path().join(".ghostos");
+    ghost_core::private_dir(&meta, true)?;
+    let path = meta.join("active.pid");
+    ghost_core::publish_pid(&path, 123456)?;
+    let active = Active::publish(root.path(), 42)?;
+    assert_eq!(std::fs::read_to_string(&path)?, "42");
+    drop(active);
+    assert!(!path.exists());
+    Ok(())
 }
 const MAX: usize = 1024 * 1024;
 #[cfg(unix)]
