@@ -1,9 +1,12 @@
 //! Action protocol, conservative execution policy and hash-linked timeline.
+pub mod firewall;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -132,6 +135,11 @@ pub fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
         !path.as_os_str().is_empty() && !reserved(path),
         "empty or reserved path"
     );
+    #[cfg(windows)]
+    ensure!(
+        path.is_relative() && !path.to_string_lossy().contains(':'),
+        "relative path required"
+    );
     let full = root.join(path);
     let mut current = PathBuf::new();
     for c in full.components() {
@@ -139,6 +147,8 @@ pub fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
         current.push(c);
         match fs::symlink_metadata(&current) {
             Ok(m) => {
+                #[cfg(windows)]
+                ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
                 ensure!(!m.is_symlink(), "symlink denied: {}", current.display());
                 if current == full {
                     ensure!(m.is_file(), "expected regular file");
@@ -219,7 +229,7 @@ impl SafetyPolicy<'_> {
                 } else if trusted_command(command) {
                     Allow
                 } else {
-                    review("unrestricted shell can delete files, use privileges, access the network or leave this workspace")
+                    review(firewall::risk(command))
                 }
             }
             Action::UiFocus { .. } | Action::UiType { .. } | Action::UiClick { .. } => {
@@ -259,6 +269,14 @@ impl Action {
             }
         };
         match self {
+            Self::RunShell { command }
+                if matches!(
+                    command.as_str(),
+                    "pwd" | "ls" | "ls -la" | "rm -rf src/" | "cargo test" | "npm test" | "pytest"
+                ) =>
+            {
+                self.clone()
+            }
             Self::RunShell { .. } => Self::RunShell {
                 command: "[redacted]".into(),
             },
@@ -279,6 +297,21 @@ impl Action {
             },
         }
     }
+}
+/// High resolution measurements. Absent in pre-1.0 histories.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Timing {
+    /// Total wall time before committing the event.
+    pub elapsed_ns: u64,
+    /// Time spent preparing the checkpoint.
+    pub checkpoint_ns: u64,
+    /// Storage implementation actually used.
+    pub backend: String,
+    /// Exclusive file payload bytes reported by the filesystem.
+    pub private_bytes: Option<u64>,
+    /// Full managed tree at action completion. Omit on old events to preserve their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_sha256: Option<String>,
 }
 /// One auditable timeline event. A rewind references the original snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,8 +334,19 @@ pub struct StepRecord {
     pub exit_code: Option<i32>,
     /// Total elapsed milliseconds.
     pub latency_ms: u128,
+    /// Sub-millisecond measurements from new writers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
     /// Lifecycle result.
     pub status: String,
+}
+impl StepRecord {
+    /// Elapsed milliseconds including the fractional precision available in the record.
+    pub fn ms(&self) -> f64 {
+        self.timing
+            .as_ref()
+            .map_or(self.latency_ms as f64, |t| t.elapsed_ns as f64 / 1e6)
+    }
 }
 /// Current epoch timestamp in milliseconds.
 pub fn now() -> Result<u128> {
@@ -329,7 +373,14 @@ pub fn internal_file(path: &Path, create: bool) -> Result<File> {
     #[cfg(unix)]
     opt.mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    opt.custom_flags(0x00200000);
     let file = opt.open(path)?;
+    #[cfg(windows)]
+    ensure!(
+        file.metadata()?.file_attributes() & 0x400 == 0,
+        "reparse point refused"
+    );
     let m = file.metadata()?;
     ensure!(m.is_file(), "invalid metadata file");
     #[cfg(unix)]
@@ -342,6 +393,9 @@ pub fn internal_file(path: &Path, create: bool) -> Result<File> {
 /// Only accept real directories for internal state.
 pub fn directory(path: &Path, create: bool) -> Result<()> {
     if create {
+        #[cfg(windows)]
+        let b = fs::DirBuilder::new();
+        #[cfg(unix)]
         let mut b = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -354,6 +408,11 @@ pub fn directory(path: &Path, create: bool) -> Result<()> {
             }
         }
     }
+    #[cfg(windows)]
+    ensure!(
+        path.symlink_metadata()?.file_attributes() & 0x400 == 0,
+        "reparse point refused"
+    );
     ensure!(
         path.symlink_metadata()?.is_dir(),
         "unsafe directory {}",
@@ -416,14 +475,14 @@ impl StateLedger {
             return Ok(vec![]);
         }
         let file = internal_file(&path, false)?;
-        file.lock_shared()?;
+        fs2::FileExt::lock_shared(&file)?;
         Ok(Self::decode(&file)?.0)
     }
     /// Serialize a line under an exclusive lock and sync it to disk.
     pub fn append(&self, record: StepRecord) -> Result<()> {
         private_dir(&self.0, true)?;
         let mut file = internal_file(&self.0.join("ledger.jsonl"), true)?;
-        file.lock()?;
+        fs2::FileExt::lock_exclusive(&file)?;
         let (records, previous) = Self::decode(&file)?;
         ensure!(
             record.step_id == records.len() as u64 + 1,

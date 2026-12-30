@@ -1,13 +1,20 @@
 //! Non-interactive PTY sessions with bounded capture and group cleanup.
-use anyhow::{ensure, Context, Result};
+use anyhow::Result;
+#[cfg(unix)]
+use anyhow::{ensure, Context};
+#[cfg(unix)]
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{
-    io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+#[cfg(unix)]
+use std::{
+    io::{ErrorKind, Read},
+    thread,
+    time::Instant,
+};
 /// Result of one shell session.
 #[derive(Debug)]
 pub struct Output {
@@ -18,7 +25,7 @@ pub struct Output {
     /// Shell status, 124 for timeout or 130 for cancellation.
     pub exit_code: i32,
     /// Wall clock duration.
-    pub duration_ms: u128,
+    pub duration_ms: f64,
     /// Leader of the newly created process group.
     pub pid: u32,
     /// Initial working directory.
@@ -41,6 +48,31 @@ pub trait Terminal {
 }
 /// Native PTY on Unix. Each spawn creates a fresh session via setsid.
 pub struct UnixPty;
+#[cfg(unix)]
+struct Active(std::path::PathBuf);
+#[cfg(unix)]
+impl Active {
+    fn publish(root: &Path, pid: u32) -> Result<Option<Self>> {
+        use std::io::Write;
+        let meta = root.join(".ghostos");
+        if !meta.try_exists()? {
+            return Ok(None);
+        }
+        ghost_core::private_dir(&meta, false)?;
+        let path = meta.join("active.pid");
+        let mut f = ghost_core::internal_file(&path, true)?;
+        f.set_len(0)?;
+        write!(f, "{pid}")?;
+        Ok(Some(Self(path)))
+    }
+}
+#[cfg(unix)]
+impl Drop for Active {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+#[cfg(unix)]
 const MAX: usize = 1024 * 1024;
 #[cfg(unix)]
 struct Group {
@@ -126,6 +158,7 @@ impl Terminal for UnixPty {
             child,
             reaped: false,
         };
+        let _published = Active::publish(&cwd, pid)?;
         let mut bytes = Vec::new();
         let (exit_code, timed_out, cancelled) = loop {
             drain(&mut reader, &mut bytes)?;
@@ -154,11 +187,17 @@ impl Terminal for UnixPty {
             exit_code,
             timed_out,
             cancelled,
-            duration_ms: start.elapsed().as_millis(),
+            duration_ms: start.elapsed().as_secs_f64() * 1e3,
         })
     }
 }
-#[cfg(test)]
+#[cfg(windows)]
+impl Terminal for UnixPty {
+    fn run(&self, _: &Path, _: &str, _: Duration, _: &dyn Fn() -> bool) -> Result<Output> {
+        anyhow::bail!("PTY unavailable on Windows")
+    }
+}
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     #[test]
@@ -203,7 +242,7 @@ mod tests {
             )?;
             assert_eq!(out.cancelled, c);
             assert_eq!(out.timed_out, !c);
-            assert!(out.duration_ms < 3000);
+            assert!(out.duration_ms < 3000.0);
             for _ in 0..50 {
                 if unsafe { libc::killpg(out.pid as i32, 0) } != 0 {
                     break;

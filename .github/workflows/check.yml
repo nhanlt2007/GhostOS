@@ -1,4 +1,4 @@
-name: macOS checks
+name: GhostOS checks
 on:
   push:
     branches: [main]
@@ -20,7 +20,20 @@ jobs:
       - run: |
           cargo build --locked --release -p ghost-cli
           cp target/release/ghost ./ghost
+          python3 scripts/check-mcp.py
           python3 scripts/repo-check.py --replay scripts/recorded-plan.json
+  portability:
+    strategy:
+      matrix:
+        host: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo check --locked --workspace --all-targets
+      - run: cargo test --locked --workspace
   dependencies:
     runs-on: macos-latest
     timeout-minutes: 25

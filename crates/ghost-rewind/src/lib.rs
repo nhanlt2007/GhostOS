@@ -3,14 +3,19 @@ use anyhow::{bail, ensure, Context, Result};
 use ghost_core::{directory, internal_file, now, private_dir, Action, StateLedger, StepRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
+};
+#[cfg(unix)]
+use std::{
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    process::Command,
 };
 use tempfile::TempDir;
 
@@ -45,18 +50,21 @@ fn cloned(src: &Path, dst: &Path) -> bool {
     attr(src, libc::ATTR_CMNEXT_CLONEID)
         .is_some_and(|id| id != 0 && Some(id) == attr(dst, libc::ATTR_CMNEXT_CLONEID))
 }
-#[cfg(not(target_os = "macos"))]
-fn cloned(_: &Path, _: &Path) -> bool {
-    false
-}
 
 /// SHA-256 of a regular file, streamed without following the final symlink.
 pub fn sha256(path: &Path) -> Result<String> {
     #[cfg(target_os = "macos")]
     let flags = libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let flags = 0x00200000; // FILE_FLAG_OPEN_REPARSE_POINT
+    #[cfg(all(unix, not(target_os = "macos")))]
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let f = File::options().read(true).custom_flags(flags).open(path)?;
+    #[cfg(windows)]
+    ensure!(
+        f.metadata()?.file_attributes() & 0x400 == 0,
+        "reparse point refused"
+    );
     ensure!(f.metadata()?.is_file(), "not a file");
     stream_digest(f)
 }
@@ -73,13 +81,20 @@ enum Node {
     Link(PathBuf),
 }
 type Tree = BTreeMap<PathBuf, Node>;
+
+// Include empty directories, modes and link targets even when the text diff omits them.
+fn revision(tree: &Tree) -> Result<String> {
+    let bytes = serde_json::to_vec(tree)?;
+    ensure!(bytes.len() <= MAX_INDEX, "workspace revision too large");
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_NODES: usize = 50_000;
 const MAX_INDEX: usize = 16 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 256;
 const WORKERS: usize = 6;
 fn parallel<T: Send>(items: &mut [T], f: impl Fn(&mut T) -> Result<()> + Sync) -> Result<()> {
-    if items.len() < 96 {
+    if items.len() < 16 {
         return items.iter_mut().try_for_each(f);
     }
     std::thread::scope(|scope| {
@@ -111,11 +126,11 @@ fn metadata_bytes(path: &Path) -> Result<Vec<u8>> {
 fn save_meta(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     ensure!(bytes.len() <= MAX_INDEX, "metadata exceeds 16 MiB");
-    let mut file = File::options()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut options = File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_data()?;
     Ok(())
@@ -137,6 +152,7 @@ fn entries(root: &Path, workspace: bool) -> Result<Vec<PathBuf>> {
 }
 fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     directory(root, false)?;
+    #[cfg(unix)]
     let dev = root.metadata()?.dev();
     let mut stack = entries(root, workspace)?;
     let mut nodes = Vec::new();
@@ -144,7 +160,13 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     let mut names = 0;
     while let Some(p) = stack.pop() {
         let m = p.symlink_metadata()?;
+        #[cfg(unix)]
         ensure!(m.dev() == dev, "nested mount refused");
+        #[cfg(windows)]
+        ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
+        #[cfg(windows)]
+        let mode = u32::from(m.permissions().readonly());
+        #[cfg(unix)]
         let mode = m.mode() & 0o7777;
         let rel = p.strip_prefix(root)?.to_owned();
         ensure!(rel.to_str().is_some(), "non-UTF8 path");
@@ -185,21 +207,86 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     })?;
     Ok(nodes.into_iter().collect())
 }
-fn changes(a: &Tree, b: &Tree) -> Vec<PathBuf> {
-    a.keys()
-        .chain(b.keys())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter(|k| {
-            a.get(*k) != b.get(*k)
-                && !matches!(
-                    (a.get(*k), b.get(*k)),
-                    (Some(Node::Dir(_)), None) | (None, Some(Node::Dir(_)))
-                )
-        })
-        .cloned()
-        .collect()
+// The two manifests already have a stable path order. Walk both once instead
+// of allocating another full path set and repeatedly looking up each key.
+#[derive(Default)]
+struct Delta {
+    paths: Vec<PathBuf>,
+    roots: BTreeSet<PathBuf>,
+    structural: bool,
 }
+fn compare(a: &Tree, b: &Tree) -> Delta {
+    use std::cmp::Ordering;
+    let mut left = a.iter().peekable();
+    let mut right = b.iter().peekable();
+    let mut out = Delta::default();
+    loop {
+        let order = match (left.peek(), right.peek()) {
+            (Some((p, _)), Some((q, _))) => p.cmp(q),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => break,
+        };
+        let old = if order != Ordering::Greater {
+            left.next()
+        } else {
+            None
+        };
+        let new = if order != Ordering::Less {
+            right.next()
+        } else {
+            None
+        };
+        if old == new {
+            continue;
+        }
+        let Some((path, _)) = old.or(new) else {
+            continue;
+        };
+        if let Some(root) = path.components().next() {
+            out.roots.insert(root.as_os_str().into());
+        }
+        out.structural |= old
+            .into_iter()
+            .chain(new)
+            .any(|(_, n)| !matches!(n, Node::File(..)));
+        // Report empty directory changes as well. Ancestor directories with
+        // changed children remain implicit to preserve existing file counts.
+        if matches!(
+            (old, new),
+            (Some((_, Node::Dir(_))), None) | (None, Some((_, Node::Dir(_))))
+        ) && (left.peek().is_some_and(|(p, _)| p.starts_with(path))
+            || right.peek().is_some_and(|(p, _)| p.starts_with(path)))
+        {
+            continue;
+        }
+        out.paths.push(path.clone());
+    }
+    out
+}
+fn changes(a: &Tree, b: &Tree) -> Vec<PathBuf> {
+    compare(a, b).paths
+}
+#[cfg(windows)]
+fn cp(paths: &[PathBuf], dst: &Path, _cow: bool) -> Result<()> {
+    for path in paths {
+        let meta = path.symlink_metadata()?;
+        ensure!(meta.file_attributes() & 0x400 == 0, "reparse point refused");
+        let to = dst.join(path.file_name().context("invalid name")?);
+        if meta.is_dir() {
+            fs::create_dir(&to)?;
+            let nested = fs::read_dir(path)?
+                .map(|x| x.map(|e| e.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            cp(&nested, &to, false)?;
+        } else {
+            ensure!(meta.is_file(), "special file refused");
+            fs::copy(path, to)?;
+        }
+    }
+    Ok(())
+}
+#[cfg(unix)]
 fn cp(paths: &[PathBuf], dst: &Path, cow: bool) -> Result<()> {
     for chunk in paths.chunks(64) {
         let mut cmd = Command::new("/bin/cp");
@@ -227,7 +314,33 @@ fn native_clone(src: &Path, dst: &Path) -> Result<()> {
     }
     Ok(())
 }
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "linux")]
+fn native_clone(src: &Path, dst: &Path) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let input = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(src)?;
+    let m = input.metadata()?;
+    ensure!(
+        m.is_file() && m.mode() & 0o6000 == 0,
+        "invalid reflink source"
+    );
+    let out = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dst)?;
+    // FICLONE either creates a shared extent or fails. No silent copy fallback here.
+    if unsafe { libc::ioctl(out.as_raw_fd(), libc::FICLONE, input.as_raw_fd()) } != 0 {
+        drop(out);
+        fs::remove_file(dst)?;
+        bail!("reflink unavailable")
+    }
+    out.set_permissions(m.permissions())?;
+    Ok(())
+}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn clone_tree(src: &Path, dst: &Path, tree: &Tree) -> Result<()> {
     use std::os::unix::fs::{symlink, PermissionsExt};
     let mut files = Vec::new();
@@ -249,12 +362,14 @@ fn clone_tree(src: &Path, dst: &Path, tree: &Tree) -> Result<()> {
         fs::write(seed.path(), [0; 4096])?;
         let target = probe.path().join("clone");
         native_clone(seed.path(), &target)?;
+        #[cfg(target_os = "macos")]
         ensure!(cloned(seed.path(), &target), "no APFS clone support");
     }
     parallel(&mut files, |p| {
         let from = src.join(*p);
         let to = dst.join(*p);
         native_clone(&from, &to)?;
+        #[cfg(target_os = "macos")]
         if matches!(tree.get(*p),Some(Node::File(_,_,size)) if *size>0) {
             ensure!(cloned(&from, &to), "clone identity mismatch");
         }
@@ -273,9 +388,9 @@ fn replicate(
     prefer_clone: bool,
 ) -> Result<bool> {
     fs::create_dir(dst)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let cow = prefer_clone && clone_tree(src, dst, tree).is_ok();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let cow = false;
     if !cow {
         if prefer_clone {
@@ -290,6 +405,10 @@ fn replicate(
 // On macOS refuse symlinks in every parent and never clobber a racing writer.
 #[cfg(target_os = "macos")]
 fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
+    mac_move(from, to, false)
+}
+#[cfg(target_os = "macos")]
+fn mac_move(from: &Path, to: &Path, exchange: bool) -> Result<()> {
     use rustix::fs::{renameat_with, RenameFlags};
     let parent = |p: &Path| -> Result<File> {
         Ok(File::options()
@@ -302,25 +421,44 @@ fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
         from.file_name().context("invalid source")?,
         parent(to)?,
         to.file_name().context("invalid destination")?,
-        RenameFlags::NOREPLACE,
+        if exchange {
+            RenameFlags::EXCHANGE
+        } else {
+            RenameFlags::NOREPLACE
+        },
     )?;
     Ok(())
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )?;
+    Ok(())
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn move_exclusive(from: &Path, to: &Path) -> Result<()> {
     ensure!(to.symlink_metadata().is_err(), "destination exists");
     fs::rename(from, to)?;
     Ok(())
 }
-// A sparse rollback is safe only if every directory and symlink is unchanged.
-fn sparse_eligible(expected: &Tree, current: &Tree, changed: usize) -> bool {
-    changed <= 128
-        && [(expected, current), (current, expected)]
-            .into_iter()
-            .all(|(a, b)| {
-                a.iter()
-                    .all(|(p, n)| matches!(n, Node::File(..)) || b.get(p) == Some(n))
-            })
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn swap(a: &Path, b: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    mac_move(a, b, true)?;
+    #[cfg(target_os = "linux")]
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        a,
+        rustix::fs::CWD,
+        b,
+        rustix::fs::RenameFlags::EXCHANGE,
+    )?;
+    Ok(())
 }
 fn stage_files(
     src: &Path,
@@ -343,24 +481,27 @@ fn stage_files(
     }
     for (dest, paths) in batches {
         fs::create_dir_all(&dest)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            for path in paths {
+            let mut paths = paths;
+            parallel(&mut paths, |path| {
                 let target = dest.join(path.file_name().context("missing file")?);
-                if native_clone(&path, &target).is_err() {
-                    cp(&[path], &dest, false)?;
+                if native_clone(path, &target).is_err() {
+                    cp(std::slice::from_ref(path), &dest, false)?;
                 }
-            }
+                Ok(())
+            })?;
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         cp(&paths, &dest, false)?;
     }
-    for p in changed {
-        if let Some(Node::File(hash, _, _)) = expected.get(p) {
-            ensure!(sha256(&staged.join(p))? == *hash, "staged digest mismatch");
+    let mut files: Vec<_> = changed.iter().collect();
+    parallel(&mut files, |p| {
+        if let Some(Node::File(hash, _, _)) = expected.get(*p) {
+            ensure!(sha256(&staged.join(*p))? == *hash, "staged digest mismatch");
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 /// A verified, immutable pre-action checkpoint.
 pub struct Snapshot {
@@ -377,9 +518,57 @@ pub struct Snapshot {
     data: PathBuf,
 }
 impl Snapshot {
+    /// Verify that no files, links or directories have drifted since capture.
+    pub fn current(&self) -> Result<bool> {
+        Ok(scan(&self.root, true)? == self.tree)
+    }
+    /// Produce an independent test tree without following symlinks into the host.
+    pub fn fork(&self, destination: &Path) -> Result<bool> {
+        ensure!(
+            !self.tree.values().any(|n| matches!(n, Node::Link(_))),
+            "race refuses symlinks"
+        );
+        replicate(&self.data, destination, &self.tree, false, true)
+    }
     /// Added, modified and removed relative file names.
     pub fn diff_files(&self) -> Result<Vec<PathBuf>> {
         Ok(changes(&self.tree, &scan(&self.root, true)?))
+    }
+    /// Derive the revision and path delta from a single scan of the managed tree.
+    pub fn delta(&self) -> Result<(Vec<PathBuf>, String)> {
+        let current = scan(&self.root, true)?;
+        Ok((changes(&self.tree, &current), revision(&current)?))
+    }
+    /// Measurement for a pre-action snapshot.
+    pub fn timing(
+        &self,
+        elapsed: std::time::Duration,
+        checkpoint: std::time::Duration,
+    ) -> ghost_core::Timing {
+        ghost_core::Timing {
+            after_sha256: None,
+            elapsed_ns: elapsed.as_nanos() as u64,
+            checkpoint_ns: checkpoint.as_nanos() as u64,
+            backend: if self.reused {
+                "reuse"
+            } else if self.cow {
+                "CoW"
+            } else {
+                "shadow"
+            }
+            .into(),
+            private_bytes: if self.reused {
+                Some(0)
+            } else if self.cow {
+                self.private_bytes()
+            } else {
+                Some(self.bytes())
+            },
+        }
+    }
+    /// Location of the immutable backing files. Validate relative paths before access.
+    pub fn data_dir(&self) -> &Path {
+        &self.data
     }
     /// Logical payload size.
     pub fn bytes(&self) -> u64 {
@@ -437,10 +626,10 @@ impl Workspace {
         let interrupt = internal_file(&meta.join("interrupt.lock"), true)?;
         let lease = internal_file(&meta.join("workspace.lock"), true)?;
         if rewinding {
-            interrupt.lock()?;
-            lease.lock()?
+            fs2::FileExt::lock_exclusive(&interrupt)?;
+            fs2::FileExt::lock_exclusive(&lease)?
         } else {
-            lease.try_lock().context("workspace busy")?
+            fs2::FileExt::try_lock_exclusive(&lease).context("workspace busy")?
         }
         let w = Self {
             root,
@@ -457,10 +646,10 @@ impl Workspace {
         if self.rewinding {
             return false;
         }
-        if self.interrupt.try_lock_shared().is_err() {
+        if fs2::FileExt::try_lock_shared(&self.interrupt).is_err() {
             return true;
         }
-        self.interrupt.unlock().is_err()
+        fs2::FileExt::unlock(&self.interrupt).is_err()
     }
     /// Access the integrity-checked event log.
     pub fn ledger(&self) -> StateLedger {
@@ -493,6 +682,32 @@ impl Workspace {
         let data = dir.join("data");
         directory(&data, false)?;
         Ok(data)
+    }
+    /// Open a checkpoint for inspection after verifying its manifest and payload.
+    pub fn inspect(&self, id: u64) -> Result<Snapshot> {
+        let event = self
+            .ledger()
+            .read()?
+            .into_iter()
+            .find(|r| r.step_id == id && r.action.is_some() && r.snapshot_id == id)
+            .context("unknown checkpoint")?;
+        let data = self.snapshot_data(id)?;
+        let bytes = metadata_bytes(&self.store.join(id.to_string()).join("manifest.json"))?;
+        ensure!(
+            format!("{:x}", Sha256::digest(&bytes)) == event.manifest_sha256,
+            "manifest digest mismatch"
+        );
+        let tree: Tree = serde_json::from_slice(&bytes)?;
+        ensure!(scan(&data, false)? == tree, "snapshot verification failed");
+        Ok(Snapshot {
+            id,
+            cow: false,
+            reused: false,
+            digest: event.manifest_sha256,
+            tree,
+            root: self.root.clone(),
+            data,
+        })
     }
     fn recover_pending(&self) -> Result<()> {
         let log = self.ledger();
@@ -552,6 +767,7 @@ impl Workspace {
         );
         let tree = scan(&self.root, true)?;
         let temp = TempDir::new_in(&self.store)?;
+        #[cfg(unix)]
         fs::set_permissions(
             temp.path(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
@@ -602,6 +818,7 @@ impl Workspace {
                 spawned_pids: vec![],
                 exit_code: None,
                 latency_ms: 0,
+                timing: None,
                 status: "interrupted".into(),
             };
             save_meta(
@@ -622,6 +839,33 @@ impl Workspace {
     }
     /// Restore the pre-step tree and record the verified rollback.
     pub fn rewind_to(&self, id: u64) -> Result<StepRecord> {
+        self.restore(id, None)
+    }
+    /// Validate the prior preview against the same scan used to prepare rollback.
+    pub fn rewind_reviewed(&self, id: u64, expected_live: &str) -> Result<StepRecord> {
+        self.restore(id, Some(expected_live))
+    }
+    /// Undo just the last action, refusing subsequent edits or ambiguous history.
+    pub fn undo_latest(&self) -> Result<StepRecord> {
+        let rows = self.ledger().read()?;
+        let latest = rows.last().context("no action to rewind")?;
+        ensure!(
+            latest.action.is_some(),
+            "already rewound. Use ghost diff STEP to inspect another checkpoint"
+        );
+        let after = latest
+            .timing
+            .as_ref()
+            .and_then(|t| t.after_sha256.as_deref())
+            .with_context(|| {
+                format!(
+                    "no verified post-action state. Inspect ghost diff {} before explicit rewind",
+                    latest.step_id
+                )
+            })?;
+        self.rewind_reviewed(latest.step_id, after)
+    }
+    fn restore(&self, id: u64, expected_live: Option<&str>) -> Result<StepRecord> {
         let start = Instant::now();
         let log = self.ledger();
         let records = log.read()?;
@@ -651,8 +895,16 @@ impl Workspace {
             );
             Ok(live)
         })?;
-        let changed_files = changes(&expected, &before);
+        if let Some(digest) = expected_live {
+            ensure!(revision(&before)?==digest,"workspace changed since action or preview. Nothing restored. Review ghost diff {id}");
+        }
+        let Delta {
+            paths: changed_files,
+            roots,
+            structural,
+        } = compare(&expected, &before);
         let temp = TempDir::new_in(&self.store)?;
+        #[cfg(unix)]
         fs::set_permissions(
             temp.path(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
@@ -660,7 +912,7 @@ impl Workspace {
         let staged = temp.path().join("new");
         let old = temp.path().join("old");
         fs::create_dir(&old)?;
-        let sparse = sparse_eligible(&expected, &before, changed_files.len());
+        let sparse = !structural && changed_files.len() <= 128;
         if sparse {
             stage_files(&src, &staged, &old, &expected, &changed_files)?;
         } else {
@@ -669,22 +921,70 @@ impl Workspace {
         // Preserve the pre-rewind tree until verification AND ledger commit succeed.
         let transaction = temp.keep();
         let mut moves = Vec::new();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut swapped = None;
         let result = (|| -> Result<()> {
-            for (from, to, working) in [(&self.root, &old, true), (&staged, &self.root, false)] {
-                let paths = if sparse {
-                    let tree = if working { &before } else { &expected };
-                    changed_files
-                        .iter()
-                        .filter(|p| tree.contains_key(*p))
-                        .map(|p| from.join(p))
-                        .collect()
+            // A single affected subtree can be exchanged in one filesystem operation.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let atomic = if let Some(first) = changed_files.first() {
+                let path = if sparse {
+                    first.as_path()
                 } else {
-                    entries(from, working)?
+                    Path::new(
+                        first
+                            .components()
+                            .next()
+                            .context("empty change")?
+                            .as_os_str(),
+                    )
                 };
-                for p in paths {
-                    let dest = to.join(p.strip_prefix(from)?);
-                    move_exclusive(&p, &dest)?;
-                    moves.push((p, dest));
+                if (sparse && changed_files.len() == 1) || (!sparse && roots.len() == 1) {
+                    let live = self.root.join(path);
+                    let new = staged.join(path);
+                    if expected.contains_key(path) && before.contains_key(path) {
+                        swap(&live, &new)?;
+                        swapped = Some((live, new));
+                    } else {
+                        let (a, b) = if expected.contains_key(path) {
+                            (new, live)
+                        } else {
+                            (live, old.join(path))
+                        };
+                        move_exclusive(&a, &b)?;
+                        moves.push((a, b));
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                expected == before
+            };
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let atomic = false;
+            if !atomic {
+                for (from, to, working) in [(&self.root, &old, true), (&staged, &self.root, false)]
+                {
+                    let paths: Vec<PathBuf> = if sparse {
+                        let tree = if working { &before } else { &expected };
+                        changed_files
+                            .iter()
+                            .filter(|p| tree.contains_key(*p))
+                            .map(|p| from.join(p))
+                            .collect()
+                    } else {
+                        let tree = if working { &before } else { &expected };
+                        roots
+                            .iter()
+                            .filter(|p| tree.contains_key(*p))
+                            .map(|p| from.join(p))
+                            .collect()
+                    };
+                    for p in paths {
+                        let dest = to.join(p.strip_prefix(from)?);
+                        move_exclusive(&p, &dest)?;
+                        moves.push((p, dest));
+                    }
                 }
             }
             ensure!(
@@ -694,6 +994,12 @@ impl Workspace {
             Ok(())
         })();
         if let Err(err) = result {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some((a, b)) = swapped {
+                swap(&a, &b).with_context(|| {
+                    format!("manual recovery required at {}", transaction.display())
+                })?;
+            }
             for (from, to) in moves.into_iter().rev() {
                 if move_exclusive(&to, &from).is_err() {
                     bail!(
@@ -715,6 +1021,11 @@ impl Workspace {
             spawned_pids: vec![],
             exit_code: Some(0),
             latency_ms: start.elapsed().as_millis(),
+            timing: Some(ghost_core::Timing {
+                elapsed_ns: start.elapsed().as_nanos() as u64,
+                backend: "verified".into(),
+                ..Default::default()
+            }),
             status: "rewound".into(),
         };
         log.append(event.clone()).with_context(|| {
@@ -744,6 +1055,7 @@ mod tests {
             spawned_pids: vec![],
             exit_code: Some(0),
             latency_ms: 0,
+            timing: None,
             status: "ok".into(),
         })
     }
@@ -814,6 +1126,7 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[cfg(unix)]
     fn rewind_never_follows_replaced_directory() -> Result<()> {
         use std::os::unix::fs::symlink;
         let t = TempDir::new()?;
@@ -834,6 +1147,7 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[cfg(unix)]
     fn symlinked_metadata_rejected() -> Result<()> {
         let t = TempDir::new()?;
         let other = TempDir::new()?;
@@ -850,7 +1164,10 @@ mod tests {
         let worker = std::thread::spawn(move || Workspace::lock(&root, true));
         let start = Instant::now();
         while !w.interrupted() {
-            ensure!(start.elapsed().as_secs() < 3, "no cancellation");
+            ensure!(
+                start.elapsed() < std::time::Duration::from_secs(3),
+                "no cancellation"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         drop(w);
@@ -861,6 +1178,31 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn structural_restore_preserves_unrelated_roots() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path();
+        let w = Workspace::lock(root, false)?;
+        let untouched = root.join("keep");
+        fs::write(&untouched, "unchanged")?;
+        let identity = untouched.metadata()?.ino();
+        fs::create_dir(root.join("empty"))?;
+        let snap = w.snapshot()?;
+        record(&w, &snap)?;
+        fs::remove_dir(root.join("empty"))?;
+        fs::create_dir(root.join("other"))?;
+        let changed = snap.diff_files()?;
+        assert_eq!(
+            changed,
+            vec![PathBuf::from("empty"), PathBuf::from("other")]
+        );
+        w.rewind_to(1)?;
+        assert!(root.join("empty").is_dir() && !root.join("other").exists());
+        assert_eq!(identity, untouched.metadata()?.ino());
+        Ok(())
+    }
+    #[test]
+    #[cfg(unix)]
     fn sparse_restore_preserves_untouched_inode() -> Result<()> {
         let t = TempDir::new()?;
         let root = t.path();
@@ -902,6 +1244,7 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[cfg(unix)]
     fn rejects_huge_or_insecure_state() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let t = TempDir::new()?;

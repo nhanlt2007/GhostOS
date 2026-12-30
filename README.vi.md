@@ -1,6 +1,6 @@
 # GhostOS
 
-[![CI](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml) [![Rust](https://img.shields.io/badge/Rust-1.90%2B-b7410e?logo=rust&logoColor=white)](Cargo.toml) [![MIT License](https://img.shields.io/badge/License-MIT-26855b)](LICENSE) [![macOS / APFS CoW](https://img.shields.io/badge/macOS-APFS%20CoW-1769aa?logo=apple&logoColor=white)](docs/performance.md)
+[![CI](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml) [![Rust](https://img.shields.io/badge/Rust-1.88%2B-b7410e?logo=rust&logoColor=white)](Cargo.toml) [![MIT License](https://img.shields.io/badge/License-MIT-26855b)](LICENSE) [![macOS / APFS CoW](https://img.shields.io/badge/macOS-APFS%20CoW-1769aa?logo=apple&logoColor=white)](docs/performance.md)
 
 **GhostOS giúp bạn hoàn tác thay đổi của AI lập trình trên macOS bằng cơ chế copy-on-write.**
 
@@ -8,16 +8,24 @@ Trước mỗi thao tác do GhostOS thực hiện, chương trình lưu trạng 
 
 [English](README.md) · [Cách chạy lại demo](docs/demo.md) · [Bảo mật](SECURITY.md) · [Hiệu năng](docs/performance.md) · [Thay đổi](CHANGELOG.md)
 
+![GhostOS khôi phục thư mục src bằng Enter](assets/demo_preview.gif)
+
+Thử `ghost demo --ui` trong dự án tạm. Chọn bước 2 và nhấn Enter để khôi phục. Lệnh `ghost rewind` dừng nếu nội dung đã thay đổi sau thao tác cuối. Hãy xem `ghost diff 1` trước khi dùng `ghost rewind 1` vì lệnh chỉ định bước sẽ loại bỏ mọi thay đổi về sau.
+
+Dùng `ghost checkpoint` trước khi cho trình soạn thảo sửa tệp. Mở `ghost ui` để xem diff và nhấn Enter để khôi phục. Dùng `ghost race` thử ba phương án sửa một tệp với Ollama cục bộ. Xem [cấu hình MCP và phạm vi hỗ trợ](README.md#mcp) cùng [số đo v1.0.0](RESULTS.md).
+
+### Demo sửa module Rust từ v0.4.0
+
 ![Qwen viết mô-đun Rust còn thiếu, 36 test thành công và GhostOS khôi phục dự án về trước bước sửa.](docs/repair.gif)
 
 *Trong lượt chạy Ollama cục bộ này, `qwen2.5:7b` sửa lỗi biên dịch. GhostOS tạo snapshot APFS CoW trong **23 ms** và hoàn tác trong **3 ms**. [Chạy lại demo](docs/demo.md).*
 
 > [!WARNING]
-> **v0.4.0 là bản đánh giá trên Apple Silicon.** Chỉ thử trong bản sao riêng và giữ bản sao lưu độc lập. Rewind đưa cả thư mục được quản lý về trước bước đã chọn. Các thay đổi về sau, kể cả tệp bạn tự tạo, sẽ bị loại bỏ. Rewind không khôi phục lịch sử Git, thao tác trên ứng dụng khác hay dữ liệu đã gửi qua mạng.
+> **v1.0.0 đang được kiểm thử trên Apple Silicon.** Chỉ thử trong bản sao riêng và giữ bản sao lưu độc lập. Rewind đưa cả thư mục được quản lý về trước bước đã chọn. Các thay đổi về sau, kể cả tệp bạn tự tạo, sẽ bị loại bỏ. Rewind không khôi phục lịch sử Git, thao tác trên ứng dụng khác hay dữ liệu đã gửi qua mạng.
 
 ## Thử ngay khi chưa có mô hình
 
-Cần Rust stable, Cargo và Xcode Command Line Tools. Nếu đã có bản chạy cục bộ, bắt đầu từ dòng cuối.
+Cần Rust 1.88 trở lên cho TUI, Cargo và Xcode Command Line Tools. Nếu đã có bản chạy cục bộ, bắt đầu từ dòng cuối.
 
 ```sh
 cargo build --locked --release -p ghost-cli

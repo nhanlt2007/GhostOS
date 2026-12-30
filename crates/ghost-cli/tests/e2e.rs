@@ -1,4 +1,5 @@
 //! Exercise the installed command boundary without an LLM.
+#![cfg(unix)]
 use anyhow::{ensure, Result};
 use std::{
     fs,
@@ -230,5 +231,77 @@ fn reading_untrusted_text_never_emits_terminal_control_sequences() -> Result<()>
     assert!(!out.contains(['\x1b', '\x07', '\r', '\u{202e}']));
     assert!(out.contains("visible"));
     assert_eq!(fs::read_to_string(p.join("untrusted"))?, text);
+    Ok(())
+}
+
+#[test]
+fn implicit_rewind_protects_manual_changes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    ok(root, &["run", "write", "--mock"])?;
+    let file = root.join("ghost.txt");
+    fs::write(&file, "manual change")?;
+    let before = ok(root, &["log"])?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    assert_eq!(fs::read_to_string(&file)?, "manual change");
+    assert_eq!(ok(root, &["log"])?, before);
+    ok(root, &["rewind", "1"])?;
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn implicit_rewind_never_replays_an_undone_action() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    ok(root, &["run", "write", "--mock"])?;
+    ok(root, &["rewind"])?;
+    let later = root.join("my-work");
+    fs::create_dir(&later)?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    assert!(later.is_dir());
+    Ok(())
+}
+
+#[test]
+fn implicit_rewind_detects_unrelated_new_files() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    ok(root, &["run", "write", "--mock"])?;
+    fs::write(root.join("draft.md"), "keep me")?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    assert_eq!(fs::read_to_string(root.join("draft.md"))?, "keep me");
+    fs::remove_file(root.join("draft.md"))?;
+    ok(root, &["rewind"])?;
+    assert!(!root.join("ghost.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn explicit_checkpoints_require_review_before_destructive_restore() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let file = root.join("draft.txt");
+    fs::write(&file, "before\n")?;
+    ok(root, &["checkpoint"])?;
+    fs::write(&file, "after\nAPI_KEY=private_value\n")?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    let before = ok(root, &["log"])?;
+    let preview = ok(root, &["diff", "1"])?;
+    assert!(preview.contains("-before") && preview.contains("+after"));
+    assert!(!preview.contains("private_value") && preview.contains("REDACTED"));
+    assert_eq!(before, ok(root, &["log"])?);
+    ok(root, &["rewind", "1"])?;
+    assert_eq!(fs::read_to_string(file)?, "before\n");
+    Ok(())
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn empty_timeline_offers_disposable_demo_without_creating_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    assert!(ok(root, &["ui", "--once"])?.contains("ghost demo --ui"));
+    assert!(!root.join(".ghostos").exists());
     Ok(())
 }

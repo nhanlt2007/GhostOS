@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0 · Unreleased
+
+- Added `ghost diff`, an interactive disposable demo and checks against overwriting newer work during implicit rewind. MCP rewind requires a current preview revision.
+- Added `ghost ui`, explicit checkpoints, default rewind of the most recent action and bounded unified diffs.
+- Added local three-way single-file races, isolated test processes and reviewed merge.
+- Added stdio MCP tools and opt-in destructive rewind. Added pattern filtering before model calls and previews.
+- Added Linux reflinks and experimental Windows shadow copies. See [verification and limitations](RESULTS.md).
+- The full CLI requires Rust 1.88. The build without the UI supports Rust 1.85. Back up older histories before upgrading.
+
 ## [0.4.0](https://github.com/nhanlt2007/GhostOS/releases/tag/v0.4.0) · 2026-12-29
 
 - Add optional `ghost apply PLAN --sha256 DIGEST` verification over the exact bytes passed to the parser. Reject linked plan files.

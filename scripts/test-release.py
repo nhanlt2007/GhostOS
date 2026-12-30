@@ -18,6 +18,15 @@ class ReleaseTests(unittest.TestCase):
                      b'access_token=' + b'"example123"', '\u202e'.encode()):
             self.assertTrue(audit['inspect']('README.md', data))
 
+    def test_documented_client_filename(self):
+        path = b"`.claude/settings." + b"local.json`"
+        self.assertFalse(audit["inspect"]("README.md",path))
+        self.assertTrue(audit["inspect"]("README.md",path+b" private."+b"local"))
+        name = audit["PREVIEW"]
+        data = (scripts.parent / name).read_bytes()
+        self.assertFalse(audit["inspect"](name,data))
+        self.assertTrue(audit["inspect"](name,data+b"changed"))
+
     def test_only_reviewed_gif(self):
         name = audit['MEDIA']
         data = (scripts.parent / name).read_bytes()

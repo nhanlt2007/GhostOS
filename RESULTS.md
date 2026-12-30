@@ -1,0 +1,52 @@
+# GhostOS 1.0.0 verification
+
+Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101.0. Measurements are local samples, including ordinary scheduler and filesystem noise. All times below are elapsed wall time. Benchmarks run in disposable directories. No Accessibility permission was needed.
+
+## Repository benchmarks
+
+**The 20 ms capture, 15 ms recovery and 15× speed targets were missed at all three repository sizes.** Git was fastest in this workload. GhostOS beat a full recursive copy on both operations. At 10,000 files its p50 speedups over copying were 2.27× for capture and 7.96× for restore.
+
+| Files | Method | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|---:|:---|---:|---:|---:|---:|
+| 1,000 | GhostOS | 152.750 | 166.020 | 73.609 | 85.749 |
+| 1,000 | Git | 65.701 | 71.240 | 49.477 | 57.730 |
+| 1,000 | cp -r | 373.139 | 454.064 | 531.195 | 750.825 |
+| 5,000 | GhostOS | 654.201 | 838.582 | 265.691 | 331.423 |
+| 5,000 | Git | 84.783 | 112.901 | 66.371 | 90.769 |
+| 5,000 | cp -r | 1877.820 | 2514.785 | 2664.746 | 3401.095 |
+| 10,000 | GhostOS | 913.904 | 994.537 | 395.657 | 445.589 |
+| 10,000 | Git | 65.345 | 71.634 | 56.009 | 70.427 |
+| 10,000 | cp -r | 2071.754 | 2291.219 | 3148.925 | 3319.686 |
+
+[Raw nanoseconds](benchmarks/results.json) · [Benchmark code](benchmarks/run_bench.py)
+
+Run `python3 benchmarks/run_bench.py --rounds 10` from a checkout with the release executable at `./ghost`. This overwrites the sample JSON unless you pass `--output`. Use a native clone-capable volume. The script rejects copy fallback or reuse for GhostOS. Ten samples per cell use nearest rank, so p99 is the observed maximum and has low statistical confidence. Use `--rounds 100` for a longer run. The three methods rotate order and share the host with other processes. No cache eviction or exclusive CPU allocation.
+
+Each independent Git repository begins with one committed directory of 1,024-byte Rust files. Each round changes the first file to force a unique checkpoint. Restore follows ten modifications, ten deletions and ten additions. Timing includes CLI startup. An external digest of every filename and file body must agree after recovery. These checks sit outside the timed intervals.
+
+- Git times `git add src` and `git commit` against an existing index, then `git reset --hard HEAD` and `git clean -fd -- src` in the disposable benchmark only. Git reuses unchanged objects and has different recovery and history semantics.
+- Copy times `cp -r` and then removal of the modified directory plus a fresh recursive copy back. The OS controls how the copy is implemented.
+- GhostOS times `ghost checkpoint` and `ghost rewind STEP`. It hashes the complete tree, verifies clone identities and destination data, and records the checkpoint. Rewind checks stored and live files, stages changed paths and verifies the final tree. Metadata operations and hashing scale with the number of files even when data blocks are shared.
+
+## Milestone samples
+
+Single release runs of `ghost bench` with 64 files of 65,536 bytes each, three changed paths and internal SHA-256 verification. The timer excludes startup. The router and synthetic 101-node AX serializer columns are means over 10,000 and 500 iterations respectively. No live desktop benchmark is implied. Worker parallelism now starts at 16 entries instead of 96. Host load also varied between these runs.
+
+| Milestone | Tests | Snapshot ms | Rewind ms | AX JSON µs | Router µs |
+|---|---:|---:|---:|---:|---:|
+| 1 · Brand and build | 36 | 57.875 | 31.964 | 5.868 | 0.046 |
+| 2 · Timeline | 37 | 63.498 | 36.234 | 7.236 | 0.053 |
+| 3 · Race | 38 | 51.208 | 25.565 | 5.097 | 0.037 |
+| 4 · Filtering | 40 | 55.367 | 30.058 | 6.454 | 0.050 |
+| 5 · MCP and storage | 41 | 19.084 | 13.840 | 5.206 | 0.044 |
+| Post-review · revision checks and sparse restore | 47 | 25.184 | 18.226 | 8.310 | 0.062 |
+
+## Integration evidence
+
+- The [TUI capture](assets/demo_preview.gif) records real terminal cells. An approved `rm -rf src/` deleted the fixture directory. Enter recovered the original bytes and preserved the earlier new file. The pre-deletion checkpoint took 9.754 ms and the recorded rewind took 2.338 ms. The UI stopwatch includes lock acquisition. The ledger records the operation through final tree verification, before ledger append and cleanup.
+- A real Ollama `qwen2.5:7b` repair of a missing Rust module took 23.351 ms for the checkpoint and 6.066 ms for verified rewind. The scoped plan passed 41 workspace tests. Git showed only the approved file, then a clean status and unchanged HEAD. The original E0583 error returned.
+- A separate two-file Rust race used three prompts with that same local model. The initial checkpoint took 14.465 ms. Creating and verifying three clones took 2.135 ms more. The three model-plus-test times were 4895.904, 5134.205 and 6176.157 ms. Each passed. Pressing m merged the winner, then rewind took 1.320 ms. The clone figure excludes model time, Cargo and merge. Distinct installed models are configurable. No cloud model was used.
+- A deterministic race tested attempted reads and writes against an original-project canary and a local socket bind. macOS blocked all three. The faster incorrect answer scored 50% and lost to a fully passing result. Cargo ran in the sandbox. pytest, npm and Linux Bubblewrap still need native integration runs.
+- The stdio test covered initialization, tool discovery, bad framing, secret filtering, denied rollback and verified opt-in rollback. A separate loopback HTTP test confirmed synthetic credentials were masked before transmission. Pattern filtering cannot guarantee zero disclosure.
+- Rust 1.85 passed workspace checks with `--no-default-features`. The full UI dependencies require Rust 1.88 or newer. Cargo installation was tested in a private prefix. The Homebrew formula has only passed syntax validation and requires a public tag. The client configuration and hook JSON parse. The hook command succeeded on a clean fixture and blocked a restricted one. Editor integrations remain untested.
+- Linux GNU and Windows GNU x86-64 passed `cargo check --workspace --all-targets` as cross-target builds. Native execution and filesystem guarantees on those hosts are unverified. See [security boundaries](SECURITY.md) before trying this build.

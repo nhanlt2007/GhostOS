@@ -1,116 +1,145 @@
-# GhostOS
+<p align="center"><img src="assets/banner.svg" width="100%" alt="GhostOS · The Git for your computer"></p>
+<p align="center"><img src="assets/logo.svg" width="72" alt="GhostOS"></p>
+<h1 align="center">GhostOS</h1>
+<p align="center"><strong>Let the agent try. Keep the moment before.</strong></p>
+<p align="center">
+<a href="https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml"><img alt="CI status on main" src="https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml/badge.svg?branch=main"></a>
+<a href="Cargo.toml"><img alt="Rust 1.85+ core, 1.88+ UI" src="https://img.shields.io/badge/Rust-1.85%2B_core_%7C_1.88%2B_UI-B54729"></a>
+<a href="#mcp"><img alt="MCP stdio" src="https://img.shields.io/badge/MCP-Ready-6457be"></a>
+<a href="#platforms"><img alt="macOS, Linux, Windows support matrix" src="https://img.shields.io/badge/macOS_Linux_Windows-support_matrix-28628b"></a>
+<a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-14856a"></a>
+</p>
 
-[![CI](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/nhanlt2007/GhostOS/actions/workflows/check.yml) [![Rust](https://img.shields.io/badge/Rust-1.90%2B-b7410e?logo=rust&logoColor=white)](Cargo.toml) [![MIT License](https://img.shields.io/badge/License-MIT-26855b)](LICENSE) [![macOS / APFS CoW](https://img.shields.io/badge/macOS-APFS%20CoW-1769aa?logo=apple&logoColor=white)](docs/performance.md)
+**GhostOS is a copy-on-write safety net for AI coding agents.** It saves your workspace before each action it runs. Recover broken edits and deleted files with `ghost rewind`, or press Enter on a checkpoint in `ghost ui`. Rewind also requests cancellation of the active GhostOS terminal process group.
 
-**GhostOS is a copy-on-write safety net for AI coding agents on macOS.**
+**Try it in a throwaway project** with `cargo run --locked --release -p ghost-cli -- demo --ui`. Press Enter on step 2, then q. The deleted file returns and the earlier README edit survives.
 
-Before each action it runs, GhostOS checkpoints your workspace, including uncommitted and untracked files. If an edit breaks the build, a file disappears or a shell command runs away, `ghost rewind 1` stops the active GhostOS process group and restores the files from before step 1.
+[![Actual GhostOS timeline, deletion diff and Enter recovery](assets/demo_preview.gif)](#timeline)
 
-[Tiếng Việt](README.vi.md) · [Releases](https://github.com/nhanlt2007/GhostOS/releases) · [MIT license](LICENSE) · [Demo transcript](docs/demo.md) · [Security](SECURITY.md) · [Benchmarks](docs/performance.md) · [Changelog](CHANGELOG.md)
+*Press Enter in `ghost ui` to recover a deleted source directory. The disposable project above took 9.754 ms to checkpoint before deletion and 2.338 ms to rewind. [Compare runs on 1,000 to 10,000 files.](RESULTS.md#repository-benchmarks)*
 
-![Qwen repairs a missing Rust module. All 36 tests pass. GhostOS rewinds one file and verifies the original state.](docs/repair.gif)
-
-*In this local Ollama run, `qwen2.5:7b` repairs a broken build. GhostOS takes an APFS copy-on-write snapshot in **23 ms** and rewinds the edit in **3 ms**. [Reproduce it locally](docs/demo.md).*
+[Tiếng Việt](README.vi.md) · [Benchmarks](RESULTS.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 > [!WARNING]
-> **v0.4.0 is an evaluation build for Apple Silicon.** Use a disposable copy and keep an independent backup. Rewind removes **all** later changes in the managed tree, including edits you made yourself. Git history, network requests and desktop effects stay outside the checkpoint.
+> Plain `ghost rewind` stops if your managed files changed after the latest recorded action. An explicit `ghost rewind STEP` discards all later edits, including yours. Review `ghost diff STEP` first. Keep independent backups. Start in a disposable project. Network, desktop and Git history changes are outside recovery.
 
-## Try it without a model
+## Quickstart
 
-Install Xcode Command Line Tools and stable Rust with Cargo. From the source directory, build the binary and run the offline demo.
-
-```sh
-cargo build --locked --release -p ghost-cli
-cp "${CARGO_TARGET_DIR:-target}/release/ghost" ./ghost
-./ghost demo
-```
-
-Step 1 edits a README. Step 2 deletes `src/main.rs`. The demo detects the deletion, rewinds step 2 and verifies both the restored file’s SHA-256 and the earlier README edit. It runs in a temporary project.
-
-### Take control of a checkpoint
+From this checkout, install the CLI with Rust 1.88 or newer and your system compiler. For Rust 1.85–1.87, append `--no-default-features` to omit the TUI.
 
 ```sh
-project="$(mktemp -d)"
-./ghost run write --mock --mode plan --workspace "$project"
-./ghost run write --mock --workspace "$project"
-./ghost log --workspace "$project"
-./ghost rewind 1 --workspace "$project"
-./ghost status --workspace "$project"
+cargo install --locked --path crates/ghost-cli
 ```
 
-The first command after setup previews a deterministic plan. The next creates `ghost.txt`. Check the step number in the timeline before using rewind in any other workspace.
-
-## Run the repair from the GIF
-
-With Python 3, Git and the built binary available, run `cargo test --workspace --locked` once to cache test dependencies. Use a local Ollama installation with `qwen2.5:7b` downloaded. Start a dedicated server only if that port is free.
+The Homebrew [formula](Formula/ghostos.rb) is staged for the public `v1.0.0` tag. Once the formula and tag are public, use this command on macOS.
 
 ```sh
-OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 ollama serve
+brew tap nhanlt2007/ghostos https://github.com/nhanlt2007/GhostOS.git && brew install nhanlt2007/ghostos/ghostos
 ```
 
-In a second terminal, from this directory, run the following command.
+Try the built-in demo and measure a disposable 64-file workspace.
 
 ```sh
-python3 scripts/repair-demo.py
+ghost demo
+ghost bench
 ```
 
-The script supplies the missing module’s contract, checks the proposed Rust against a narrow allowlist, applies the reviewed plan, runs offline tests and verifies Git after rewind. **Seeing the original compiler error again is the final success condition.** Stop the server you started with Ctrl+C.
+The offline demo uses a throwaway project. It keeps a README edit while restoring a deleted Rust file. No model or Accessibility permission required.
 
-## Review a plan before applying it
+## Timeline
 
-For your own task, inspect the saved JSON in a private file. Capture its digest **before** review. Keep both until you decide whether to proceed.
+Simulate an external edit in a temporary project on macOS or Linux.
 
 ```sh
-project="$(mktemp -d)"
-plan="$(mktemp)"
-./ghost run "Create demo.md containing exactly KIEM-TRA" --mode plan > "$plan"
-digest="$(shasum -a 256 "$plan" | cut -d ' ' -f 1)"
-cat "$plan"
+cd "$(mktemp -d)" && mkdir src
+printf 'fn main() {}\n' > src/main.rs
+ghost checkpoint
+printf 'fn main() { panic!() }\n' > src/main.rs
+ghost diff 1
+ghost ui
 ```
 
-If every action, path and line of content is acceptable, run the following command in the same terminal.
+Use ↑ and ↓ to choose a step and Page Up or Page Down to scroll its diff. Enter restores the selected pre-action state. Press `r` for a fresh preview. Older entries and explicit checkpoints ask for `y`. The review expires if files change before confirmation. Press `q` to leave. Use `ghost ui --once` for a terminal snapshot or `ghost log` for the ledger. A rewind creates a new event. The next edit branches from the restored state.
+
+The inspector shows the active PTY leader and private file payload measured at capture. APFS can share file data while still allocating metadata. The local ledger omits most command arguments. Historic previews are bounded, sensitive data is filtered and entries predating previews may have no diff.
+
+## Race three solutions
+
+Start with a trusted project and installed local Ollama models. Only the task and optional selected source are sent to the loopback model server after filtering. Choose a single model for three prompt variants or pass up to three names.
 
 ```sh
-./ghost apply "$plan" --sha256 "$digest" --workspace "$project"
+ghost race "Implement answer() in src/answer.rs to return 42" --context src/lib.rs --models qwen2.5:7b
 ```
 
-GhostOS reads the plan once and refuses a mismatched digest before creating state. A digest detects changed bytes. You still need to decide whether the requested action is safe.
+GhostOS creates a checkpoint and three independent directories, then runs Cargo offline, npm or pytest in each test sandbox. It ranks passing candidates by test result, wall time and changed bytes. Review the winning one-file patch and press **m** to merge. Any other key discards it. A pipe gives a preview only. The merge uses the proposed source in memory and skips build artifacts. Test summaries are heuristic and can be spoofed by untrusted code.
 
-| Mode | Behavior |
+[See the real Ollama repair](docs/demo.md) · [Review sandbox and credential limits](SECURITY.md)
+
+## MCP
+
+Replace both absolute paths with the installed executable and one trusted, existing disposable workspace. The same stdio entry goes in the `mcpServers` object for each client. Merge it into existing settings.
+
+| Client | JSON file |
 | --- | --- |
-| `plan` | Print JSON without applying actions or creating project history. An unmatched task can contact the local model. |
-| `guarded` · default | Create ordinary files and run a short list of inspection commands. Confirm overwrites, deletion, sensitive configuration edits, external paths, desktop effects and other shell commands at a terminal. Unattended requests requiring confirmation fail closed. |
-| `autonomous` | Require a fresh verified CoW checkpoint. Allow in-project file changes including deletion. Block protected configuration edits, desktop effects, outside paths and unlisted shell commands. |
+| Claude Code | project `.mcp.json` |
+| Cursor | project `.cursor/mcp.json` |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` |
 
-Direct commands such as `pwd`, `check port 8080` and `open file README.md` skip inference. By default a model can propose file reads and writes. The optional `--extended` flag adds shell, deletion and UI proposals. A confirmed shell runs with your account’s privileges. Read [the security boundaries](SECURITY.md) before using it.
+```json
+{
+  "mcpServers": {
+    "ghostos": {
+      "command": "/absolute/path/to/ghost",
+      "args": ["--workspace", "/absolute/path/to/disposable-project", "mcp"]
+    }
+  }
+}
+```
 
-Default settings are `GHOST_MODEL=qwen2.5:7b` and `GHOST_ENDPOINT=http://127.0.0.1:11434/v1`. A compatible server must support structured JSON output. The CLI sends the task, examples and schema. It does not attach project files or screenshots.
+Ask the client to call `create_checkpoint` before editing, save the returned step, then use `preview_diff` and `list_timeline` to inspect changes. Client configuration alone cannot intercept arbitrary writes by another program. Keep human approval enabled for rewind.
 
-## How recovery works
+By default `rewind_to_step` refuses changes. To permit it in a disposable project, append `"--allow-rewind"` after `"mcp"` in the arguments and call `preview_diff` with `{"step": 1}`. Pass its returned `revision` to `rewind_to_step` with `{"step": 1, "confirm": true, "revision": "<returned SHA-256>"}`. If the managed workspace changes, review a fresh diff. The flag delegates destructive authority to the client. The confirmation field can be generated by a model. Require a separate human review in the client.
 
-1. **Checkpoint.** Hash the managed tree and verify APFS clones. Guarded mode can use verified copies if cloning fails, or reuse saved data after checking identical contents.
-2. **Execute.** Record an intent before execution, run the action under policy, then append a redacted event and file changes to a hash-linked ledger.
-3. **Rewind.** Verify the checkpoint, stage changed files where possible and check the restored tree against its manifest. The top-level `.git` and `.ghostos` directories are excluded. Git-ignored project files are included.
+For automatic checkpoints on Claude Code file edits, merge this optional [PreToolUse hook](https://code.claude.com/docs/en/hooks) into the trusted project's `.claude/settings.local.json`. Replace both absolute paths. A checkpoint failure exits with code 2 to block the matched tool. This covers the listed tools within your chosen workflow. Other editors, shell writes and paths outside the managed root need separate protection.
 
-On one Apple M5 Pro, five runs with **5,000 files** totaling 61,967,560 bytes had median times of **646 ms** for a fresh checkpoint and **339 ms** to rewind 30 changes. [Per-run results, Git comparison and limitations](docs/performance.md).
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+      "hooks": [{
+        "type": "command",
+        "command": "'/absolute/path/to/ghost' --workspace '/absolute/path/to/disposable-project' checkpoint >/dev/null || exit 2"
+      }]
+    }]
+  }
+}
+```
 
-## Verify a build
+Client references for [Claude Code](https://code.claude.com/docs/en/mcp), [Cursor](https://cursor.com/docs/context/mcp) and [Windsurf](https://docs.windsurf.com/windsurf/cascade/mcp). The server implements [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) over stdio. The pipe test exercises all four tools. Client UI integration still needs verification.
 
-| Command | What it checks |
-| --- | --- |
-| `./scripts/check.sh` | Release filters, rustfmt, Cargo check, Clippy, workspace tests, demo and small benchmark |
-| `cargo audit --deny warnings` | Dependencies against RustSec, with cargo-audit installed |
-| `python3 scripts/source-check.py` | Git index paths, file types, common secret patterns and reviewed media hash |
-| `python3 scripts/repo-check.py --replay scripts/recorded-plan.json` | Offline integration replay, including Cargo and Git |
-| `python3 scripts/repo-check.py` | Live Ollama integration with an exact test fixture |
-| `python3 scripts/ollama-check.py` | Ten live planning attempts in English and Vietnamese |
-| `./AX-Check.command` | AppKit field and button in a private window, without global Accessibility permission |
-| `./ghost bench` · `python3 benches/repo.py` | Small diagnostic and five-round source-tree benchmark |
+## Platforms
 
-For an unattended run, `GHOST_DEADLINE=60 ./scripts/once.py demo` closes stdin, writes a private temporary log and stops the process group on timeout. Exit code 124 means the deadline expired. Logs can contain sensitive output.
+| Host | Checkpoints | Runtime verification |
+| --- | --- | --- |
+| macOS on Apple Silicon | APFS clonefile with verified copy fallback | CLI, TUI, MCP, Cargo race and local Ollama tested |
+| Linux x86-64 | FICLONE on supported filesystems, copy fallback | Cross-checked with Cargo. Race requires Bubblewrap |
+| Windows x86-64 | Verified shadow copies with exact-tree reuse | Cross-checked with Cargo. Agent writes, PTY and race execution disabled |
 
-### Code map
+Keep separate backups and stop other writers. A single changed file or subtree can be swapped atomically on macOS and Linux. Multi-path recovery uses staged moves and verification. See [test results](RESULTS.md) and [security boundaries](SECURITY.md).
 
-[CLI](crates/ghost-cli/src/main.rs) · [Policy and ledger](crates/ghost-core/src/lib.rs) · [Recovery](crates/ghost-rewind/src/lib.rs) · [PTY](crates/ghost-pty/src/lib.rs) · [Planner](crates/ghost-brain/src/lib.rs) · [macOS adapter](crates/ghost-os/src/mac.rs)
+## Reproduce
 
-See [contribution and release notes](CONTRIBUTING.md). GhostOS is available under the [MIT License](LICENSE). Third-party dependencies and model weights retain their own licenses.
+After building the release binary and copying it to `./ghost`, run the following checks from the checkout. Recording requires macOS, Python 3 and Swift. The recorder approves a fixed deletion inside its own temporary project.
+
+```sh
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+python3 scripts/check-mcp.py
+python3 scripts/check-race.py
+python3 scripts/record-tui.py frames.json
+swift scripts/render-tui.swift frames.json assets/demo_preview.gif
+python3 benchmarks/run_bench.py
+```
+
+The source audit pins both reviewed recordings. Review a new GIF before updating its digest. [MIT](LICENSE) · [Contribute](CONTRIBUTING.md) · [Changes](CHANGELOG.md)

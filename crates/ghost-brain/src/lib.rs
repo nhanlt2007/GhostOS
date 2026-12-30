@@ -240,7 +240,7 @@ impl ModelBackend for LocalOpenAiClient {
             messages.push(json!({"role":"user","content":user}));
             messages.push(json!({"role":"assistant","content":assistant}));
         }
-        messages.push(json!({"role":"user","content":task}));
+        messages.push(json!({"role":"user","content":ghost_core::firewall::redact(task)}));
         let response=agent.post(&self.url).send_json(json!({
             "model":self.model,"temperature":0,"stream":false,"max_tokens":4096,
             "response_format":{"type":"json_schema","json_schema":{"name":"ghost_plan","strict":true,"schema":plan_schema(self.extended)}},

@@ -1,12 +1,12 @@
 # Security boundaries
 
-GhostOS 0.4.0 is for evaluation in a trusted, disposable project owned by one account. Keep independent backups. Other applications running as you can read your data, change files during a scan or modify the program itself. A checkpoint gives you a recovery option for project files. It cannot contain arbitrary code.
+GhostOS 1.0.0 is for evaluation in a trusted, disposable project owned by one account. Keep independent backups. Other applications running as you can read your data, change files during a scan or modify the program itself. A checkpoint gives you a recovery option for project files. It cannot contain arbitrary code.
 
 ## Before you run
 
 1. Use a clean copy with no secrets, unrelated work or running writers. Do not use a home directory, mounted volume root, or a folder synchronized with a cloud service. Avoid live projects with hard links or special metadata.
 2. Keep Guarded mode enabled. Review every command and every path. Disable shell and desktop proposals by leaving `--extended` off. Even a new file can change the behavior of your next build. Never run generated code without inspection.
-3. Keep the local server on `127.0.0.1` and confirm the intended process owns its port. Choose a downloaded model and disable cloud access. The CLI sends a prompt, examples and a schema. It does not attach source files, screenshots or the UI tree. Server behavior, including logs and forwarding, is outside its control.
+3. Keep the local server on `127.0.0.1` and confirm the intended process owns its port. Choose a downloaded model and disable cloud access. The CLI sends a prompt, examples and a schema. The race command can include one explicitly selected UTF-8 source file of up to 16 KiB. Screenshots and UI trees are excluded. Server behavior, including logs and forwarding, is outside its control.
 4. Keep external desktop access off. The default `ax-test` uses only its own AppKit controls. If you enabled Accessibility for testing, turn it off for the hosts that no longer need it. Avoid signed-in applications during testing. An OS permission can affect every command launched by that host.
 
 ## Review and release checks
@@ -15,7 +15,18 @@ Use `ghost apply PLAN --sha256 DIGEST` with a digest retained from the reviewed 
 
 Guarded mode now asks before direct edits to selected execution settings, including Cargo manifests, build scripts, package.json, .cargo, .github and editor automation folders. Autonomous mode refuses these edits. The list is incomplete by design. Ordinary source code, new files, local build hooks and dependencies can all affect subsequent commands. The repair demo accepts only one specific Rust implementation before it compiles anything generated.
 
-Run `cargo audit --deny warnings` with [cargo-audit from RustSec](https://rustsec.org/) and a current advisory database. The release check used cargo-audit 0.23.0 and database revision `488409539`. It found no matching advisories or warnings in 117 locked packages. Repeat this check before publication. This covers known reports in that database and does not certify the source or its dependencies.
+Run `cargo audit --deny warnings` with [cargo-audit from RustSec](https://rustsec.org/) and a current advisory database. The release check used cargo-audit 0.23.0 and database revision `488409539`. It found no matching advisories or warnings in 186 locked packages. Repeat this check before publication. This covers known reports in that database and does not certify the source or its dependencies.
+
+## Trust boundaries for v1
+
+- Treat every MCP client as a program with read access to the managed workspace. The stdio server exposes the last 256 events and bounded text diffs. Protect the client and its logs. The default server refuses rewind. With `--allow-rewind`, a client can get the workspace revision from `preview_diff`, supply it with `confirm: true` and discard all work since any saved step. Keep approval controls in the client.
+- The command firewall is an allowlist and approval gate. It cannot monitor arbitrary host syscalls. A shell command approved by a person can run outside recovery boundaries. There is no persistent machine-wide interception.
+- Before sending prompts to a loopback model, GhostOS filters common credentials, PEM blocks and environment assignments. It filters displayed terminal output after bounded capture and filters text before building previews. These are pattern checks. Encoded data, split streams, novel formats, filenames and messages from other tools can still expose secrets. Previews are local convenience files outside the verified manifest. Never trust a preview as proof of file contents.
+- Race accepts one short source file per candidate and refuses symlinks. The test runner clears inherited environment variables, limits CPU time, bounds diagnostic capture and attempts process-group cleanup. On macOS it uses the system sandbox profile plus a private writable directory, system and toolchain read access and a network deny rule. On Linux it requires Bubblewrap, new namespaces and read-only tool mounts. Keep the toolchain and PATH trusted. A missing sandbox stops the test. Dependency downloads are disabled, so projects with missing dependencies may fail. A sandbox reduces exposure but cannot guarantee containment, resource availability or valid test claims. Use isolated, trusted projects only.
+- Linux and Windows builds have been cross-checked only. Windows shadow copies reuse entire verified identical trees. Windows rejects reparse points, limits direct operations to inspection and relies on inherited ACLs. Use only a private local folder with restrictive ACLs. Runtime testing of Windows permissions, hard links, stream metadata, junctions and rollback is outstanding.
+- Rewind verifies the stored manifest, stages changes and checks the resulting tree. On macOS and Linux an eligible single target can be exchanged or moved atomically. Concurrent writers, power loss, multiple moves and the separate ledger commit can leave recovery work. Preserve the original project and all of its history on failure.
+
+The CLI checks the recorded post-action tree before an implicit rewind. Explicit step selection on the CLI authorizes overwriting later edits. The TUI review and MCP require the workspace to match the preview revision at the start of restoration. Other programs can still modify files after the check. Stop concurrent writers before restoring.
 
 ## Enforcement and limits
 
@@ -26,13 +37,13 @@ Run `cargo audit --deny warnings` with [cargo-audit from RustSec](https://rustse
 - Normal desktop actions require an explicit single app selection, limited to TextEdit or Calculator. The adapter checks the foreground executable and process identity for UI access. The dedicated external fixture test is separate and requires existing macOS trust. Cross-process AX behavior is unverified in this build.
 - Snapshots cover all project entries except top-level `.git` and `.ghostos`, including Git-ignored build products. Encountering a reserved entry such as `.env`, `.ssh` or a private key suffix aborts a scan. This also applies during rewind. File names cannot reliably identify secrets. Move any sensitive data to a safe location before using GhostOS.
 - Limits per tree are 2 GiB of logical file contents and 50,000 nodes. Metadata files are capped at 16 MiB, the ledger at 32 MiB and the snapshot store at 256 entries. Budget enough free space for full copies and restore staging. Shared checkpoints depend on earlier data. Archive the whole history together.
-- State directories and metadata files must be private to the owner. Newly created metadata files use mode 0600. New ledger entries and intents redact shell commands, written contents and UI arguments. File names and change lists remain visible. Snapshots contain real data. There is no encryption. Older histories may contain cleartext arguments or permissions that the new checks reject. Test upgrades on fresh copies.
+- On Unix, state directories and metadata files must be private to the owner. Newly created metadata files use mode 0600. New ledger entries and intents redact most shell commands, written contents and UI arguments. File names and change lists remain visible. Snapshots contain real data. There is no encryption. Older histories may contain cleartext arguments or permissions that the new checks reject. Test upgrades on fresh copies.
 - SHA-256 verifies file contents and the ledger chain. The manifest also compares file sizes, modes, directory modes and symbolic link destinations. Ownership, extended attributes, ACLs, hard-link topology and timestamps are outside the integrity check. A writer able to replace the history can recompute it or remove a valid suffix.
 - If integrity checks fail or recovery is interrupted, stop writers and preserve both the working tree and the entire private state directory before investigating. Do not delete individual snapshots. Rewind cannot undo effects on Git history, other apps, remote systems or external paths.
 
 ## Sharing a release
 
-Publish only reviewed source, documentation, the pinned demo GIF and the lockfile. Inspect the staged diff, run `python3 scripts/source-check.py` and review existing Git history separately. The script checks regular indexed files, known patterns and the SHA-256 of the single reviewed GIF. It cannot find every secret or validate the provenance of dependencies. Keep all binaries, private environment settings, checkpoints, credentials, plan files, raw logs and local reports out of the distribution.
+Publish only reviewed source, documentation, the pinned demo GIFs and the lockfile. Inspect the staged diff, run `python3 scripts/source-check.py` and review existing Git history separately. The script checks regular indexed files, known patterns and the SHA-256 of both reviewed GIFs. It cannot find every secret or validate the provenance of dependencies. Keep all binaries, private environment settings, checkpoints, credentials, plan files, raw logs and local reports out of the distribution.
 
 ## Report a vulnerability
 
