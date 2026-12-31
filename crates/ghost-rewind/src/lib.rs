@@ -3,6 +3,8 @@ use anyhow::{bail, ensure, Context, Result};
 use ghost_core::{directory, internal_file, now, private_dir, Action, StateLedger, StepRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "macos")]
+use std::os::fd::{AsRawFd, RawFd};
 #[cfg(windows)]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
@@ -21,7 +23,7 @@ use std::{
 use tempfile::TempDir;
 
 #[cfg(target_os = "macos")]
-fn attr(path: &Path, bit: u32) -> Option<u64> {
+fn attr_at(fd: RawFd, path: &Path, bit: u32) -> Option<u64> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let name = CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut list = libc::attrlist {
@@ -36,20 +38,21 @@ fn attr(path: &Path, bit: u32) -> Option<u64> {
     // getattrlist packs a 4-byte length, 5 returned bitmaps and one u64.
     let mut buf = [0u32; 8];
     let rc = unsafe {
-        libc::getattrlist(
+        libc::getattrlistat(
+            fd,
             name.as_ptr(),
             (&raw mut list).cast(),
             buf.as_mut_ptr().cast(),
             32,
-            libc::FSOPT_ATTR_CMN_EXTENDED | libc::FSOPT_NOFOLLOW,
+            (libc::FSOPT_ATTR_CMN_EXTENDED | libc::FSOPT_NOFOLLOW_ANY).into(),
         )
     };
     (rc == 0 && buf[0] == 32 && buf[5] & bit != 0).then(|| (buf[7] as u64) << 32 | buf[6] as u64)
 }
 #[cfg(target_os = "macos")]
-fn cloned(src: &Path, dst: &Path) -> bool {
-    attr(src, libc::ATTR_CMNEXT_CLONEID)
-        .is_some_and(|id| id != 0 && Some(id) == attr(dst, libc::ATTR_CMNEXT_CLONEID))
+fn cloned_at(from: RawFd, src: &Path, to: RawFd, dst: &Path) -> bool {
+    attr_at(from, src, libc::ATTR_CMNEXT_CLONEID)
+        .is_some_and(|id| id != 0 && Some(id) == attr_at(to, dst, libc::ATTR_CMNEXT_CLONEID))
 }
 
 /// SHA-256 of a regular file, streamed without following the final symlink.
@@ -65,6 +68,10 @@ fn open_regular(path: &Path) -> Result<(File, fs::Metadata)> {
     #[cfg(all(unix, not(target_os = "macos")))]
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
     let f = File::options().read(true).custom_flags(flags).open(path)?;
+    checked_regular(f)
+}
+
+fn checked_regular(f: File) -> Result<(File, fs::Metadata)> {
     let meta = f.metadata()?;
     #[cfg(windows)]
     ensure!(meta.file_attributes() & 0x400 == 0, "reparse point refused");
@@ -111,7 +118,14 @@ fn parallel<T: Send>(items: &mut [T], f: impl Fn(&mut T) -> Result<()> + Sync) -
         return items.iter_mut().try_for_each(f);
     }
     std::thread::scope(|scope| {
-        let batch = items.len().div_ceil(WORKERS);
+        // Larger APFS scans and clone batches benefit from extra I/O concurrency.
+        // Keep small stages and other platforms on their existing budget.
+        let workers = if cfg!(target_os = "macos") && items.len() >= 2048 {
+            16
+        } else {
+            WORKERS
+        };
+        let batch = items.len().div_ceil(workers);
         let handles: Vec<_> = items
             .chunks_mut(batch)
             .map(|chunk| scope.spawn(|| chunk.iter_mut().try_for_each(&f)))
@@ -154,7 +168,7 @@ fn entries(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, bool)>> {
             continue;
         }
         ensure!(paths.len() < MAX_NODES, "too many entries");
-        paths.push((item.path(), item.file_type()?.is_file()));
+        paths.push((PathBuf::from(name), item.file_type()?.is_file()));
     }
     Ok(paths)
 }
@@ -168,16 +182,36 @@ fn mode(m: &fs::Metadata) -> u32 {
         m.mode() & 0o7777
     }
 }
+#[cfg(target_os = "macos")]
+// Anchor the batch without walking the absolute workspace or snapshot prefix
+// on every open. Never follow a symlink in either the prefix or the suffix.
+fn pin_dir(root: &Path) -> Result<File> {
+    Ok(File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW_ANY)
+        .open(root)?)
+}
+#[cfg(target_os = "macos")]
+fn open_relative(dir: &File, path: &Path) -> Result<(File, fs::Metadata)> {
+    use rustix::fs::{openat, Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW_ANY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    checked_regular(openat(dir, path, flags, Mode::empty())?.into())
+}
 fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     directory(root, false)?;
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    let dir = pin_dir(root)?;
+    #[cfg(target_os = "macos")]
+    let identity = dir.metadata()?;
+    #[cfg(target_os = "macos")]
+    let dev = identity.dev();
+    #[cfg(all(unix, not(target_os = "macos")))]
     let dev = root.metadata()?.dev();
     let mut stack = entries(root, workspace)?;
     let mut nodes = Vec::new();
     let total = AtomicU64::new(0);
     let mut names = 0;
-    while let Some((p, regular)) = stack.pop() {
-        let rel = p.strip_prefix(root)?.to_owned();
+    while let Some((rel, regular)) = stack.pop() {
         ensure!(rel.to_str().is_some(), "non-UTF8 path");
         if workspace {
             ensure!(
@@ -190,6 +224,7 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
         let node = if regular {
             None
         } else {
+            let p = root.join(&rel);
             let m = p.symlink_metadata()?;
             #[cfg(unix)]
             ensure!(m.dev() == dev, "nested mount refused");
@@ -206,7 +241,7 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
                         "too many entries"
                     );
                     let child = child?;
-                    stack.push((child.path(), child.file_type()?.is_file()));
+                    stack.push((rel.join(child.file_name()), child.file_type()?.is_file()));
                 }
                 Some(Node::Dir(mode(&m)))
             } else {
@@ -219,6 +254,9 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
     }
     parallel(&mut nodes, |(p, n)| {
         if n.is_none() {
+            #[cfg(target_os = "macos")]
+            let (file, meta) = open_relative(&dir, p)?;
+            #[cfg(not(target_os = "macos"))]
             let (file, meta) = open_regular(&root.join(p))?;
             #[cfg(unix)]
             ensure!(meta.dev() == dev, "nested mount refused");
@@ -232,6 +270,16 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
         }
         Ok(())
     })?;
+    // A pinned descriptor stays readable after a rename. Reject a replaced
+    // root instead of reporting the old directory as the current workspace.
+    #[cfg(target_os = "macos")]
+    {
+        let current = pin_dir(root)?.metadata()?;
+        ensure!(
+            (current.dev(), current.ino()) == (dev, identity.ino()),
+            "scan root replaced"
+        );
+    }
     nodes
         .into_iter()
         .map(|(path, node)| Ok((path, node.context("incomplete scan")?)))
@@ -337,11 +385,24 @@ fn cp(paths: &[PathBuf], dst: &Path, cow: bool) -> Result<()> {
 }
 #[cfg(target_os = "macos")]
 fn native_clone(src: &Path, dst: &Path) -> Result<()> {
+    clone_at(libc::AT_FDCWD, src, libc::AT_FDCWD, dst)
+}
+#[cfg(target_os = "macos")]
+fn clone_at(src_fd: RawFd, src: &Path, dst_fd: RawFd, dst: &Path) -> Result<()> {
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
     let a = CString::new(src.as_os_str().as_bytes())?;
     let b = CString::new(dst.as_os_str().as_bytes())?;
     // Darwin sys/clonefile.h: CLONE_NOFOLLOW | CLONE_ACL | CLONE_NOFOLLOW_ANY.
-    if unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0x0001 | 0x0004 | 0x0008) } != 0 {
+    if unsafe {
+        libc::clonefileat(
+            src_fd,
+            a.as_ptr(),
+            dst_fd,
+            b.as_ptr(),
+            0x0001 | 0x0004 | 0x0008,
+        )
+    } != 0
+    {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
@@ -395,17 +456,28 @@ fn clone_tree(src: &Path, dst: &Path, tree: &Tree) -> Result<()> {
         let target = probe.path().join("clone");
         native_clone(seed.path(), &target)?;
         #[cfg(target_os = "macos")]
-        ensure!(cloned(seed.path(), &target), "no APFS clone support");
+        ensure!(
+            cloned_at(libc::AT_FDCWD, seed.path(), libc::AT_FDCWD, &target),
+            "no APFS clone support"
+        );
     }
-    parallel(&mut files, |(p, _size)| {
-        let from = src.join(*p);
-        let to = dst.join(*p);
-        native_clone(&from, &to)?;
-        #[cfg(target_os = "macos")]
-        if *_size > 0 {
-            ensure!(cloned(&from, &to), "clone identity mismatch");
-        }
-        Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        let input = pin_dir(src)?;
+        let output = pin_dir(dst)?;
+        parallel(&mut files, |(p, size)| {
+            let from = input.as_raw_fd();
+            let to = output.as_raw_fd();
+            clone_at(from, p, to, p)?;
+            if *size > 0 {
+                ensure!(cloned_at(from, p, to, p), "clone identity mismatch");
+            }
+            Ok(())
+        })?;
+    }
+    #[cfg(target_os = "linux")]
+    parallel(&mut files, |(p, _)| {
+        native_clone(&src.join(*p), &dst.join(*p))
     })?;
     for (p, mode) in dirs.into_iter().rev() {
         fs::set_permissions(dst.join(p), fs::Permissions::from_mode(mode))?;
@@ -664,6 +736,7 @@ impl Snapshot {
     pub fn private_bytes(&self) -> Option<u64> {
         #[cfg(target_os = "macos")]
         {
+            let dir = pin_dir(&self.data).ok()?;
             let mut sizes: Vec<_> = self
                 .tree
                 .iter()
@@ -671,7 +744,7 @@ impl Snapshot {
                 .map(|(p, _)| (p, None))
                 .collect();
             parallel(&mut sizes, |(path, size)| {
-                *size = attr(&self.data.join(path), libc::ATTR_CMNEXT_PRIVATESIZE);
+                *size = attr_at(dir.as_raw_fd(), path, libc::ATTR_CMNEXT_PRIVATESIZE);
                 Ok(())
             })
             .ok()?;
@@ -1215,6 +1288,67 @@ mod tests {
         assert!(w.rewind_to(snap.id).is_err());
         assert_eq!(fs::read_to_string(root.join("keep"))?, "trusted");
         assert!(!root.join("module").exists());
+        assert_eq!(w.ledger().read()?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn pinned_io_rejects_symlinks_in_parent_and_leaf() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        fs::create_dir(root.join("real"))?;
+        fs::write(root.join("real/file"), "payload")?;
+        symlink("real", root.join("alias"))?;
+        symlink("real/file", root.join("leaf"))?;
+        let dir = pin_dir(&root)?;
+        assert!(pin_dir(&root.join("alias")).is_err());
+        for path in ["alias/file", "leaf"] {
+            assert!(open_relative(&dir, Path::new(path)).is_err());
+        }
+        let (file, meta) = open_relative(&dir, Path::new("real/file"))?;
+        assert_eq!(
+            stream_digest(file, meta.len())?,
+            sha256(&root.join("real/file"))?
+        );
+        Ok(())
+    }
+    #[test]
+    fn relative_scan_keeps_distinct_siblings_and_rejects_nested_secrets() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        for name in ["a", "b"] {
+            let dir = root.join(name).join("src");
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("lib.rs"), name)?;
+        }
+        let before = scan(&root, true)?;
+        assert_eq!(before.len(), 6);
+        assert!(before[Path::new("a/src/lib.rs")] != before[Path::new("b/src/lib.rs")]);
+        fs::write(root.join("b/src/.env"), "forbidden")?;
+        assert!(scan(&root, true).is_err());
+        Ok(())
+    }
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn large_batch_detects_corruption_outside_the_restore_set() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        let w = Workspace::lock(&root, false)?;
+        let src = root.join("src");
+        fs::create_dir(&src)?;
+        for i in 0..2049 {
+            fs::write(src.join(i.to_string()), "saved")?;
+        }
+        let snap = w.snapshot()?;
+        record(&w, &snap)?;
+        if snap.cow {
+            assert!(snap.private_bytes().is_some());
+        }
+        fs::write(src.join("0"), "local")?;
+        fs::write(snap.data_dir().join("src/2048"), "other")?;
+        assert!(w.rewind_to(snap.id).is_err());
+        assert_eq!(fs::read_to_string(src.join("0"))?, "local");
         assert_eq!(w.ledger().read()?.len(), 1);
         Ok(())
     }

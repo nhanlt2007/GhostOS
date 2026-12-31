@@ -4,9 +4,30 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
-### Large and nested workspaces
+### 10,000 files on APFS
 
-These 60 measurements alternate the current build with [f55204a](https://github.com/nhanlt2007/GhostOS/commit/f55204ae198f3f762d440841b7f24eb550af9223) on the same APFS volume. Each row has ten observations. The nearest-rank p99 is the slowest of ten. Compare results within each pair because machine load varied substantially between sessions.
+Ten alternating pairs compare [1770030](https://github.com/nhanlt2007/GhostOS/commit/17700306f4c76aca599b0f69f9f90980de696b6c) with the directory-relative build. Both release binaries ran on the same volume. The timer includes CLI startup. [Raw samples in nanoseconds](benchmarks/apfs-10k.json)
+
+| Build | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|:---|---:|---:|---:|---:|
+| 1770030 | 923.526 | 1157.422 | 375.180 | 422.453 |
+| Directory-relative | 755.115 | 809.198 | 309.001 | 403.460 |
+
+Snapshot p50 fell **18.2%** and rewind p50 fell **17.6%**. Snapshot was faster in 10 of 10 pairs and rewind in 8 of 10. With ten observations per build, nearest-rank p50 is the fifth sorted observation and p99 is the maximum. These runs do not establish a production tail bound. Both operations remain above the 20 ms snapshot and 15 ms rewind targets.
+
+Each Git workspace starts with 10,000 source files of 1 KiB each. A new marker replaces the first file before each checkpoint. All 20 checkpoints reported fresh CoW without reuse. Each rewind restores ten edits, ten deletions and ten additions. An independent Python check verified the complete file names and contents after every rewind, outside the timer.
+
+The scanner now builds relative paths directly. On macOS, GhostOS opens each batch root once for file reads, clone operations and attribute lookups, with up to 16 workers per batch of at least 2,048 entries. Concurrent live and saved-tree scans can use two batches. Each scan checks the root identity again before returning. The clone identity check for nonempty files and full SHA-256 verification remain enabled.
+
+To reproduce, put a release build of `1770030` at `../ghost-before` and the directory-relative release build at `./ghost`, then run from the repo root.
+
+```sh
+python3 benchmarks/run_bench.py --baseline ../ghost-before --sizes 10000 --rounds 10 --output apfs-10k.json
+```
+
+### Earlier large and nested workspaces
+
+These 60 measurements alternate the earlier eight-worker build with [f55204a](https://github.com/nhanlt2007/GhostOS/commit/f55204ae198f3f762d440841b7f24eb550af9223) on the same APFS volume. Each row has ten observations. The nearest-rank p99 is the slowest of ten. Compare results within each pair because machine load varied substantially between sessions.
 
 **Thirty changed paths** · [Raw timings](benchmarks/large.json)
 
@@ -17,7 +38,7 @@ These 60 measurements alternate the current build with [f55204a](https://github.
 | 10,000 | Baseline | 1838.998 | 1997.948 | 622.929 | 845.641 |
 | 10,000 | GhostOS | 1506.117 | 1826.203 | 464.127 | 563.520 |
 
-The current build runs up to eight workers per batch, avoids a second manifest lookup per cloned file and batches staging by directory. At 10,000 files the median checkpoint dropped 18.1% and rewind dropped 25.5%. Both still exceed the latency goals.
+That build runs up to eight workers per batch, avoids a second manifest lookup per cloned file and batches staging by directory. At 10,000 files the median checkpoint dropped 18.1% and rewind dropped 25.5%. Both still exceed the latency goals.
 
 **Deleting src/module** · [Raw timings](benchmarks/nested.json)
 
@@ -28,7 +49,7 @@ The current build runs up to eight workers per batch, avoids a second manifest l
 
 This case removes ten files inside a nested directory alongside 4,990 other source files. The earlier build staged all of `src`. The new build stages the missing subtree alone and still verifies the whole workspace. Median rewind was 7.61× faster in this case. Multi-path moves can still be interrupted. Stop other writers before recovery.
 
-To reproduce, use a release build of `f55204a` at `../ghost-before` and the current release build at `./ghost`.
+To reproduce, use a release build of `f55204a` at `../ghost-before` and a release build of `1770030` at `./ghost`.
 
 ```sh
 python3 benchmarks/run_bench.py --baseline ../ghost-before --rounds 10 --sizes 5000 10000 --output large.json
