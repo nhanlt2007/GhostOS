@@ -888,9 +888,19 @@ impl Snapshot {
 pub struct Workspace {
     root: PathBuf,
     store: PathBuf,
-    _lease: File,
+    lease: File,
     interrupt: File,
     rewinding: bool,
+}
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // Closing the last local descriptor need not release flock immediately.
+        // Another thread may have forked a child that has not yet called exec.
+        let _ = fs2::FileExt::unlock(&self.lease);
+        if self.rewinding {
+            let _ = fs2::FileExt::unlock(&self.interrupt);
+        }
+    }
 }
 impl Workspace {
     /// Acquire the run lock. Refuse filesystem roots and internal directories.
@@ -921,7 +931,7 @@ impl Workspace {
         let w = Self {
             root,
             store,
-            _lease: lease,
+            lease,
             interrupt,
             rewinding,
         };
@@ -1839,6 +1849,22 @@ mod tests {
         std::os::unix::fs::symlink(other.path(), t.path().join(".ghostos"))?;
         assert!(Workspace::lock(t.path(), false).is_err());
         assert_eq!(fs::read_dir(other.path())?.count(), 0);
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn releasing_lease_does_not_wait_for_inherited_descriptors() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let w = Workspace::lock(tmp.path(), true)?;
+        let inherited_lease = w.lease.try_clone()?;
+        let inherited_interrupt = w.interrupt.try_clone()?;
+        assert!(Workspace::lock(tmp.path(), false).is_err());
+        drop(w);
+        let next = Workspace::lock(tmp.path(), false)?;
+        assert!(!next.interrupted());
+        assert!(Workspace::lock(tmp.path(), false).is_err());
+        drop((inherited_lease, inherited_interrupt));
+        assert!(Workspace::lock(tmp.path(), false).is_err());
         Ok(())
     }
     #[test]

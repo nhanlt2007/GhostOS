@@ -137,9 +137,16 @@ mod tests {
         drop(Workspace::lock(&root, false)?);
         fs::write(root.join("a"), "later")?;
         save_meta(&marker, b"[2,2]")?;
-        assert!(Workspace::lock(&root, true).is_err());
-        fs::write(&marker, b"[3,1]")?;
-        assert!(Workspace::lock(&root, false).is_err());
+        for (bad, rewinding) in [(b"[2,2]", true), (b"[3,1]", false)] {
+            fs::write(&marker, bad)?;
+            let error = Workspace::lock(&root, rewinding)
+                .err()
+                .context("invalid marker accepted")?;
+            assert!(
+                error.to_string().contains("invalid pending rewind"),
+                "{error:#}"
+            );
+        }
         fs::write(&marker, b"[2,")?;
         assert!(Workspace::lock(&root, true).is_err());
         assert_eq!(fs::read(root.join("a"))?, b"later");

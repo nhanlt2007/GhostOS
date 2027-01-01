@@ -11,7 +11,7 @@ Both release builds used the incremental backend on the same APFS volume. One fi
 | 10,000 files | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
 |:---|---:|---:|---:|---:|
 | [332dd33](https://github.com/nhanlt2007/GhostOS/commit/332dd330b76cda19d655a24e5f24a01f68e74408) | 288.013 | 314.474 | 373.569 | 457.441 |
-| Native watcher build | 275.767 | 317.987 | 361.289 | 400.538 |
+| [dd721c0](https://github.com/nhanlt2007/GhostOS/commit/dd721c042fdc1d54e09b6136fadc0f98f41432af) | 275.767 | 317.987 | 361.289 | 400.538 |
 
 Twenty pairs alternated CLI order. The timer includes process startup and excludes the independent Python checks. The new build won 15 of 20 snapshot pairs and 16 of 20 rewind pairs. Snapshot p50 fell 4.25% and rewind p50 fell 3.29%. The slowest snapshot rose 1.12% and the slowest rewind fell 12.44%. Nearest-rank p99 is the maximum of 20 here. These small samples and variable host load limit conclusions about tail latency. Compare within this table only. Both operations remain above the 20 ms and 15 ms targets.
 
@@ -21,7 +21,7 @@ Large guarded captures can verify the previous base while hashing live files. Re
 
 **Watcher and interruption tests.** On macOS, the 10,000-file FSEvents test observed both an OS rescan request and an ordinary event. A separate polling run caught a same-size, same-mtime edit on a scheduled SHA-256 audit. Each mode restored two states checked byte for byte. The Rust tests kill a child process after checkpoint publication, midway through a multi-file restore and after ledger commit. See [interrupted rewinds](SECURITY.md#interrupted-rewinds) for the required recovery steps and limitations.
 
-To reproduce, place a release binary of `332dd33` at `../ghost-before` and the candidate at `./ghost`.
+To reproduce, place a release binary of `332dd33` at `../ghost-before` and the `dd721c0` build at `./ghost`. These timings precede the explicit lease unlock fix.
 
 ```sh
 python3 benchmarks/run_bench.py --paired-incremental --baseline ../ghost-before --sizes 10000 --rounds 20 --output native-10k.json
