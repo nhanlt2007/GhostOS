@@ -37,7 +37,16 @@ def state(root, structural):
     assert managed == {"src"}
     return digest(src)
 
-def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False):
+def child_cpu():
+    import resource
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime, usage.ru_stime
+
+def record_cpu(row, op, before):
+    for kind, start, end in zip(("user", "system"), before, child_cpu()):
+        row[f"{op}_{kind}_us"] = round((end - start) * 1_000_000)
+
+def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False, profile=False):
     roots = {}
     methods = ("Baseline","GhostOS") if baseline else ("Git","cp -r","GhostOS")
     for name in methods:
@@ -73,6 +82,9 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             if expected is None:
                 expected = before
             assert expected==before
+            counters = {}
+            if profile:
+                cpu = child_cpu()
             start = time.perf_counter_ns()
             if name=="Git":
                 run(root,"git","add","src")
@@ -82,6 +94,8 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             else:
                 result = run(root,binary,"checkpoint")
             save = time.perf_counter_ns()-start
+            if profile:
+                record_cpu(counters, "snapshot", cpu)
             if name not in ("Git","cp -r"):
                 if "cow=true reuse=false" not in result:
                     raise RuntimeError(f"Expected native CoW without exact reuse, got {result}")
@@ -106,6 +120,8 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
                     (src/f"f{j}.rs").write_text("// modified\n")
                     (src/f"f{j+10}.rs").unlink()
                     (src/f"new{j}.rs").write_text("// added\n")
+            if profile:
+                cpu = child_cpu()
             start = time.perf_counter_ns()
             if name=="Git":
                 run(root,"git","reset","--hard","HEAD")
@@ -116,10 +132,22 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             else:
                 run(root,binary,"rewind",result.split()[0].split("=")[1])
             restore = time.perf_counter_ns()-start
+            if profile:
+                record_cpu(counters, "rewind", cpu)
             assert state(root, structural)==expected
+            if profile:
+                # Time a second, unchanged rewind separately. Both builds
+                # receive the same added ledger entry before the next round.
+                cpu = child_cpu()
+                start = time.perf_counter_ns()
+                unchanged = run(root, binary, "rewind", str(step))
+                counters["unchanged_ns"] = time.perf_counter_ns() - start
+                record_cpu(counters, "unchanged", cpu)
+                assert "restored=0" in unchanged.split()
+                assert state(root, structural)==expected
             if backup.exists():
                 shutil.rmtree(backup)
-            rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore))
+            rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore,**counters))
             if incremental:
                 rows[-1]["backend"] = "patch" if patch else "full"
                 manifest = (saved / "manifest.json").read_bytes()
@@ -153,7 +181,10 @@ if __name__=="__main__":
     ap.add_argument("--output",type=Path)
     scenarios.add_argument("--incremental",action="store_true",help="Separate round zero (full base) from subsequent single-file checkpoints")
     scenarios.add_argument("--paired-incremental",action="store_true",help="Require one-file patches from BOTH release builds after round zero")
+    ap.add_argument("--profile-rewind",action="store_true",help="Include child CPU times and a second, unchanged rewind in each paired incremental round")
     args=ap.parse_args()
+    if args.profile_rewind and (not args.paired_incremental or os.name != "posix"):
+        ap.error("--profile-rewind requires POSIX and --paired-incremental")
     args.incremental = args.incremental or args.paired_incremental
     if not 1<=args.rounds<=100 or not all(20<=s<50000 for s in args.sizes):
         ap.error("Use 1 to 100 rounds and 20 to 49,999 files")
@@ -171,6 +202,6 @@ if __name__=="__main__":
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental,args.profile_rewind))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
     table([row for row in data if row["round"]>0])

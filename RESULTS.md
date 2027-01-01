@@ -1,8 +1,41 @@
 # GhostOS 1.0.0 verification
 
-Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101.0. Measurements are local samples, including ordinary scheduler and filesystem noise. All times below are elapsed wall time. Benchmarks run in disposable directories. No Accessibility permission was needed.
+Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101.0. Measurements are local samples, including ordinary scheduler and filesystem noise. Times are elapsed wall time unless marked as CPU time. Benchmarks run in disposable directories. No Accessibility permission was needed.
 
 ## Repository benchmarks
+
+### SHA-256 scans and rewind
+
+The baseline is [2c32359](https://github.com/nhanlt2007/GhostOS/commit/2c32359c5936739f7fbf04d4a133ad8b1d0d8f90). Each test alternated the order of two release CLIs for 20 pairs after round zero. Times include CLI startup. The p99 is the maximum of 20 observations, so individual outliers matter. A negative change means lower latency.
+
+| Wall time in ms | Old p50 | New p50 | Change | Old p99 | New p99 | Faster pairs |
+|:---|---:|---:|---:|---:|---:|---:|
+| Incremental checkpoint | 233.662 | 228.395 | -2.25% | 275.760 | 243.286 | 14/20 |
+| Rewind 30 changes | 316.542 | 296.545 | -6.32% | 433.459 | 320.911 | 19/20 |
+| Rewind unchanged tree | 309.481 | 207.991 | -32.79% | 338.894 | 277.825 | 20/20 |
+| Verified diff, 64 MiB file | 479.569 | 96.913 | -79.79% | 719.573 | 104.736 | 20/20 |
+
+The [10,000-file APFS test](benchmarks/scan-10k.json) began with 1 KiB files. Each incremental checkpoint saved a single changed file. The first rewind undid ten edits, ten additions and ten deletions. The second rewind used the same target with no intervening changes. Independent path and SHA-256 checks passed after all 84 rewinds, including round zero. The initial full checkpoint and changed rewind took 892.855 ms and 314.720 ms on the baseline and 933.233 ms and 299.501 ms on the new build. Those samples are excluded from the percentiles.
+
+The [separate scan test](benchmarks/hash-64m.json) uses one 64 MiB file to reduce directory overhead. Each `ghost diff 1` hashes the stored and live versions. Python verifies the resulting revision independently. Both CLIs also detected a one-byte change after restoring the original mtime. These are end-to-end CLI measurements, including filesystem reads and ledger validation.
+
+| CPU time p50 in ms | Old user | New user | Old system | New system | Old total | New total |
+|:---|---:|---:|---:|---:|---:|---:|
+| Incremental checkpoint | 115.181 | 59.416 | 2191.609 | 2265.203 | 2306.790 | 2322.964 |
+| Rewind 30 changes | 160.676 | 77.052 | 2914.455 | 2988.721 | 3070.945 | 3066.996 |
+| Rewind unchanged tree | 164.129 | 57.554 | 2985.912 | 2222.616 | 3152.138 | 2277.488 |
+| Verified diff, 64 MiB file | 402.865 | 71.342 | 22.843 | 20.309 | 425.899 | 91.838 |
+
+CPU samples use the delta in child resource usage around each CLI invocation, summed across threads. Total p50 is calculated from paired user and system time in each sample. CPU time can exceed wall time. User time includes SHA-256, sorting and other application work. System time includes kernel I/O and scheduling.
+
+On Apple Silicon the release build enables RustCrypto's ARM SHA-256 dispatch. Scans start with at most 16 workers and can grow at 2,048 entries to a limit of 28 per scan on this machine. Live and stored scans may overlap. Every changed rewind still verifies the full result after moving files. If the workspace already matches and no recovery is pending, the verified trees are sufficient to record the event without a second live scan. The 20 ms snapshot and 15 ms changed rewind goals remain open.
+
+To reproduce, build the baseline as `../ghost-before` and the new CLI as `./ghost` on the same APFS volume.
+
+```sh
+python3 benchmarks/run_bench.py --paired-incremental --profile-rewind --sizes 10000 --rounds 20 --baseline ../ghost-before --output scan-10k.json
+python3 benchmarks/hash_scan.py --baseline ../ghost-before --rounds 20 --output hash-64m.json
+```
 
 ### Merkle checkpoints and VM power cuts
 

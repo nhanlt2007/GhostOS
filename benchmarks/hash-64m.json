@@ -1,0 +1,296 @@
+[
+  {
+    "method": "Baseline",
+    "round": 0,
+    "diff_ns": 437613584,
+    "diff_user_us": 403441,
+    "diff_system_us": 23541
+  },
+  {
+    "method": "GhostOS",
+    "round": 0,
+    "diff_ns": 94968708,
+    "diff_user_us": 69402,
+    "diff_system_us": 21581
+  },
+  {
+    "method": "GhostOS",
+    "round": 1,
+    "diff_ns": 89020291,
+    "diff_user_us": 65303,
+    "diff_system_us": 20223
+  },
+  {
+    "method": "Baseline",
+    "round": 1,
+    "diff_ns": 440738917,
+    "diff_user_us": 403691,
+    "diff_system_us": 22286
+  },
+  {
+    "method": "Baseline",
+    "round": 2,
+    "diff_ns": 454584125,
+    "diff_user_us": 408223,
+    "diff_system_us": 22830
+  },
+  {
+    "method": "GhostOS",
+    "round": 2,
+    "diff_ns": 95447375,
+    "diff_user_us": 66899,
+    "diff_system_us": 20519
+  },
+  {
+    "method": "GhostOS",
+    "round": 3,
+    "diff_ns": 94841041,
+    "diff_user_us": 68831,
+    "diff_system_us": 20394
+  },
+  {
+    "method": "Baseline",
+    "round": 3,
+    "diff_ns": 441334167,
+    "diff_user_us": 404167,
+    "diff_system_us": 21732
+  },
+  {
+    "method": "Baseline",
+    "round": 4,
+    "diff_ns": 479568583,
+    "diff_user_us": 401084,
+    "diff_system_us": 22620
+  },
+  {
+    "method": "GhostOS",
+    "round": 4,
+    "diff_ns": 97307458,
+    "diff_user_us": 71770,
+    "diff_system_us": 20068
+  },
+  {
+    "method": "GhostOS",
+    "round": 5,
+    "diff_ns": 95911000,
+    "diff_user_us": 71969,
+    "diff_system_us": 20183
+  },
+  {
+    "method": "Baseline",
+    "round": 5,
+    "diff_ns": 443088291,
+    "diff_user_us": 404178,
+    "diff_system_us": 22240
+  },
+  {
+    "method": "Baseline",
+    "round": 6,
+    "diff_ns": 450275708,
+    "diff_user_us": 408919,
+    "diff_system_us": 22843
+  },
+  {
+    "method": "GhostOS",
+    "round": 6,
+    "diff_ns": 90134250,
+    "diff_user_us": 66946,
+    "diff_system_us": 20177
+  },
+  {
+    "method": "GhostOS",
+    "round": 7,
+    "diff_ns": 94707667,
+    "diff_user_us": 70467,
+    "diff_system_us": 20135
+  },
+  {
+    "method": "Baseline",
+    "round": 7,
+    "diff_ns": 442339417,
+    "diff_user_us": 404030,
+    "diff_system_us": 22304
+  },
+  {
+    "method": "Baseline",
+    "round": 8,
+    "diff_ns": 432062083,
+    "diff_user_us": 396557,
+    "diff_system_us": 22270
+  },
+  {
+    "method": "GhostOS",
+    "round": 8,
+    "diff_ns": 83942167,
+    "diff_user_us": 59956,
+    "diff_system_us": 20757
+  },
+  {
+    "method": "GhostOS",
+    "round": 9,
+    "diff_ns": 87154500,
+    "diff_user_us": 60881,
+    "diff_system_us": 21373
+  },
+  {
+    "method": "Baseline",
+    "round": 9,
+    "diff_ns": 531581291,
+    "diff_user_us": 394223,
+    "diff_system_us": 29842
+  },
+  {
+    "method": "Baseline",
+    "round": 10,
+    "diff_ns": 485432541,
+    "diff_user_us": 387907,
+    "diff_system_us": 25203
+  },
+  {
+    "method": "GhostOS",
+    "round": 10,
+    "diff_ns": 97657042,
+    "diff_user_us": 71342,
+    "diff_system_us": 20309
+  },
+  {
+    "method": "GhostOS",
+    "round": 11,
+    "diff_ns": 97869209,
+    "diff_user_us": 72772,
+    "diff_system_us": 20457
+  },
+  {
+    "method": "Baseline",
+    "round": 11,
+    "diff_ns": 704383959,
+    "diff_user_us": 389376,
+    "diff_system_us": 23873
+  },
+  {
+    "method": "Baseline",
+    "round": 12,
+    "diff_ns": 686569125,
+    "diff_user_us": 387514,
+    "diff_system_us": 24078
+  },
+  {
+    "method": "GhostOS",
+    "round": 12,
+    "diff_ns": 104736083,
+    "diff_user_us": 73988,
+    "diff_system_us": 19862
+  },
+  {
+    "method": "GhostOS",
+    "round": 13,
+    "diff_ns": 96912667,
+    "diff_user_us": 73164,
+    "diff_system_us": 19756
+  },
+  {
+    "method": "Baseline",
+    "round": 13,
+    "diff_ns": 719573458,
+    "diff_user_us": 398459,
+    "diff_system_us": 26651
+  },
+  {
+    "method": "Baseline",
+    "round": 14,
+    "diff_ns": 547327459,
+    "diff_user_us": 397032,
+    "diff_system_us": 22937
+  },
+  {
+    "method": "GhostOS",
+    "round": 14,
+    "diff_ns": 97559208,
+    "diff_user_us": 73768,
+    "diff_system_us": 19912
+  },
+  {
+    "method": "GhostOS",
+    "round": 15,
+    "diff_ns": 97617708,
+    "diff_user_us": 73848,
+    "diff_system_us": 19865
+  },
+  {
+    "method": "Baseline",
+    "round": 15,
+    "diff_ns": 510435875,
+    "diff_user_us": 395444,
+    "diff_system_us": 22271
+  },
+  {
+    "method": "Baseline",
+    "round": 16,
+    "diff_ns": 445055875,
+    "diff_user_us": 406478,
+    "diff_system_us": 22289
+  },
+  {
+    "method": "GhostOS",
+    "round": 16,
+    "diff_ns": 98581125,
+    "diff_user_us": 73655,
+    "diff_system_us": 20467
+  },
+  {
+    "method": "GhostOS",
+    "round": 17,
+    "diff_ns": 98761750,
+    "diff_user_us": 72560,
+    "diff_system_us": 20532
+  },
+  {
+    "method": "Baseline",
+    "round": 17,
+    "diff_ns": 571918917,
+    "diff_user_us": 403478,
+    "diff_system_us": 23863
+  },
+  {
+    "method": "Baseline",
+    "round": 18,
+    "diff_ns": 539693750,
+    "diff_user_us": 413083,
+    "diff_system_us": 25845
+  },
+  {
+    "method": "GhostOS",
+    "round": 18,
+    "diff_ns": 103569625,
+    "diff_user_us": 68647,
+    "diff_system_us": 23404
+  },
+  {
+    "method": "GhostOS",
+    "round": 19,
+    "diff_ns": 94943208,
+    "diff_user_us": 67368,
+    "diff_system_us": 21571
+  },
+  {
+    "method": "Baseline",
+    "round": 19,
+    "diff_ns": 487005959,
+    "diff_user_us": 405699,
+    "diff_system_us": 27053
+  },
+  {
+    "method": "Baseline",
+    "round": 20,
+    "diff_ns": 444154041,
+    "diff_user_us": 402865,
+    "diff_system_us": 25626
+  },
+  {
+    "method": "GhostOS",
+    "round": 20,
+    "diff_ns": 97202500,
+    "diff_user_us": 73989,
+    "diff_system_us": 20595
+  }
+]

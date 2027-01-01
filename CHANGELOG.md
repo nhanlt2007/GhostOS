@@ -2,6 +2,8 @@
 
 ## 1.0.0 · Unreleased
 
+- Enabled runtime SHA-256 acceleration on Apple Silicon and bounded scan concurrency by CPU count. Rewinds that already match a verified checkpoint can skip staging. Pending recovery still runs the full transaction.
+
 - Added compact Merkle manifests for sparse checkpoints and an isolated QEMU power-cut test. Readers still accept prior JSON tree manifests. Older readers cannot restore the new format. Keep a separate backup when upgrading.
 
 - Overlapped directory enumeration with bounded SHA-256 workers on large trees. Added Unix writeback checks for staged files and restored directories, plus power-loss simulations for partial moves and torn data.

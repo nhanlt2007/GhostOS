@@ -254,6 +254,22 @@ mod tests {
     }
 
     #[test]
+    fn retry_with_no_remaining_moves_still_finishes_transaction() -> Result<()> {
+        let (_t, root) = project()?;
+        Workspace::lock(&root, false)?.begin_guarded(&Action::ReadFile { path: "a".into() })?;
+        fs::write(root.join("a"), "edited")?;
+        kill_at(&root, "before-sync")?;
+        assert_eq!(fs::read(root.join("a"))?, b"original");
+        assert!(Workspace::lock(&root, false).is_err());
+        let w = Workspace::lock(&root, true)?;
+        assert!(w.rewind_to(1)?.changed_files.is_empty());
+        assert!(!w.marker().exists());
+        drop(w);
+        assert_eq!(Workspace::lock(&root, false)?.ledger().read()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn killed_after_commit_never_replays_over_later_edits() -> Result<()> {
         let (_t, root) = project()?;
         Workspace::lock(&root, false)?.begin_guarded(&Action::ReadFile { path: "a".into() })?;

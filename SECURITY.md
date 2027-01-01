@@ -64,6 +64,8 @@ The Unix checkpoint, marker and ledger publication paths also request directory 
 
 ## Interrupted rewinds
 
+A fresh rewind checks the stored payload, live content and any approved revision. If the trees already match, GhostOS records the rewind without staging files or scanning the unchanged workspace again. A pending marker disables this shortcut. An explicit retry must finish directory synchronization and ledger publication even when all previous moves are already visible.
+
 Before making a live move, GhostOS publishes a private `.ghostos/rewind.pending` marker with the expected ledger sequence and target checkpoint. On restart a matching committed rewind clears the marker without replaying any moves. If interrupted earlier, normal workspace acquisition stops. The marker contains no paths or commands.
 
 Stop writers and copy the entire project and history to a safe location first. Check the preserved live files and the abandoned staging directories under `.ghostos/snapshots`, including `old` and `new`. Only an explicit CLI `ghost rewind STEP` for the recorded target retries an unfinished restore. It rechecks the saved payload and reconstructs the target from the current tree. Abandoned staging data is retained for manual recovery and consumes space. Never remove the marker merely to bypass this check.

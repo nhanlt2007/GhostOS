@@ -512,3 +512,24 @@ fn file_limit_after_moves_blocks_new_edits_until_explicit_retry() -> Result<()> 
     assert!(ok(root, &["status"])?.contains("pending=none"));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn file_limit_on_unchanged_rewind_keeps_history_without_pending_moves() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let live = root.join("a");
+    fs::write(&live, "unchanged")?;
+    ok(root, &["checkpoint"])?;
+    let ledger = root.join(".ghostos/ledger.jsonl");
+    let before = fs::read(&ledger)?;
+    let failed = limited_write(root, &["rewind", "1"], before.len() + 40)?;
+    assert!(!failed.status.success());
+    assert_eq!(fs::read(&ledger)?, before);
+    assert_eq!(fs::read(&live)?, b"unchanged");
+    assert!(ok(root, &["status"])?.contains("pending=none"));
+    assert_eq!(fs::read_dir(root.join(".ghostos/snapshots"))?.count(), 1);
+    assert!(ok(root, &["rewind", "1"])?.contains("restored=0"));
+    assert_eq!(ok(root, &["log"])?.matches("rewound").count(), 1);
+    Ok(())
+}

@@ -91,12 +91,12 @@ fn stream_digest(f: File, expected: u64) -> Result<String> {
     ensure!(count == expected, "file length changed during scan");
     // Avoid the formatter's per-byte overhead on small source files.
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        hex.push(HEX[(byte >> 4) as usize] as char);
-        hex.push(HEX[(byte & 15) as usize] as char);
+    let mut hex = vec![0; 64];
+    for (pair, byte) in hex.chunks_exact_mut(2).zip(hash.finalize()) {
+        pair[0] = HEX[(byte >> 4) as usize];
+        pair[1] = HEX[(byte & 15) as usize];
     }
-    Ok(hex)
+    Ok(String::from_utf8(hex)?)
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 enum Node {
@@ -321,6 +321,13 @@ impl Workspace {
         Ok(WatchStamp(hints.into_iter().collect()))
     }
 }
+// Keep two I/O requests per available CPU on large Apple Silicon trees.
+// The caller can overlap a live scan with one stored scan.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn scan_workers(cpus: usize) -> usize {
+    cpus.saturating_mul(2).clamp(WORKERS, 28)
+}
+
 fn scan_batches(
     root: &Path,
     workspace: bool,
@@ -331,17 +338,28 @@ fn scan_batches(
         // Start hashing as the directory iterator yields files. A bounded
         // queue limits in-flight work. Small trees avoid the pool entirely.
         const BATCH: usize = 64;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let workers = {
+            static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            *LIMIT.get_or_init(|| {
+                std::thread::available_parallelism().map_or(16, |n| scan_workers(n.get()))
+            })
+        };
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let workers = if cfg!(target_os = "macos") {
             16
         } else {
             WORKERS
         };
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<ScanEntry>>(workers * 2);
-        // Transfer the last receiver to the workers at startup. If every
-        // worker fails, a blocked sender must wake up and abort the scan.
-        let mut receiver = Some(std::sync::Arc::new(std::sync::Mutex::new(rx)));
+        // Retain only a weak reference after startup. If all workers
+        // exit on I/O errors, a blocked sender must be able to wake up.
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let expansion = std::sync::Arc::downgrade(&queue);
+        let mut receiver = Some(queue);
+        let mut seen = 0usize;
         let mut handles = Vec::new();
-        let mut batch = Vec::new();
+        let mut batch = Vec::with_capacity(BATCH);
         let dispatch = |batch: Vec<ScanEntry>| -> Result<()> {
             tx.send(batch)
                 .map_err(|_| anyhow::anyhow!("scan workers stopped"))
@@ -353,30 +371,52 @@ fn scan_batches(
             dev,
             |entry| {
                 batch.push(entry);
-                if handles.is_empty() && batch.len() == 512 {
-                    let rx = receiver.take().context("scan already started")?;
-                    for _ in 0..workers {
+                seen += 1;
+                // Avoid starting a large pool for medium and small trees.
+                let target = if seen == 512 {
+                    workers.min(16)
+                } else if seen == 2048 {
+                    workers
+                } else {
+                    0
+                };
+                if target > handles.len() {
+                    let rx = receiver
+                        .take()
+                        .or_else(|| expansion.upgrade())
+                        .context("scan workers stopped")?;
+                    for _ in handles.len()..target {
                         let rx = rx.clone();
                         let hash = &hash;
-                        handles.push(scope.spawn(move || -> Result<Vec<ScanEntry>> {
-                            let mut output = Vec::new();
-                            loop {
-                                let received = rx
-                                    .lock()
-                                    .map_err(|_| anyhow::anyhow!("scan queue failed"))?
-                                    .recv();
-                                let Ok(mut files) = received else { break };
-                                files.iter_mut().try_for_each(hash)?;
-                                output.append(&mut files);
-                            }
-                            Ok(output)
-                        }));
+                        let worker = std::thread::Builder::new().spawn_scoped(
+                            scope,
+                            move || -> Result<Vec<ScanEntry>> {
+                                let mut output = Vec::new();
+                                loop {
+                                    let received = rx
+                                        .lock()
+                                        .map_err(|_| anyhow::anyhow!("scan queue failed"))?
+                                        .recv();
+                                    let Ok(mut files) = received else { break };
+                                    files.iter_mut().try_for_each(hash)?;
+                                    output.append(&mut files);
+                                }
+                                Ok(output)
+                            },
+                        );
+                        match worker {
+                            Ok(handle) => handles.push(handle),
+                            Err(err) if handles.is_empty() => return Err(err.into()),
+                            Err(_) => break,
+                        }
                     }
+                    // No producer-owned receiver may survive a blocking send.
+                    drop(rx);
                     while !batch.is_empty() {
                         dispatch(batch.split_off(batch.len() - BATCH))?;
                     }
                 } else if !handles.is_empty() && batch.len() == BATCH {
-                    dispatch(std::mem::take(&mut batch))?;
+                    dispatch(std::mem::replace(&mut batch, Vec::with_capacity(BATCH)))?;
                 }
                 Ok(())
             },
@@ -483,7 +523,14 @@ fn verify_tree(root: &Path, kind: ScanMode, expected: &Tree) -> Result<bool> {
     }
     // Match the canonical manifest ordering without building a second tree
     // of owned paths and strings for a pass that only needs equality.
-    nodes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    // For mostly flat source trees, encoded name order often agrees with
+    // component order. Check that property before using the cheaper sort.
+    // For example, "a-b" and "a/b" sort differently in the two orders.
+    if expected.keys().map(|p| p.as_os_str()).is_sorted() {
+        nodes.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
+    } else {
+        nodes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    }
     let matches = nodes
         .iter()
         .zip(expected)
@@ -1416,11 +1463,39 @@ impl Workspace {
         if let Some(digest) = expected_live {
             ensure!(revision(&before)?==digest,"workspace changed since action or preview. Nothing restored. Review ghost diff {id}");
         }
+        let record = |changed_files| -> Result<StepRecord> {
+            Ok(StepRecord {
+                step_id: records.len() as u64 + 1,
+                timestamp: now()?,
+                action: None,
+                snapshot_id: id,
+                manifest_sha256: origin.manifest_sha256.clone(),
+                changed_files,
+                spawned_pids: vec![],
+                exit_code: Some(0),
+                latency_ms: start.elapsed().as_millis(),
+                timing: Some(ghost_core::Timing {
+                    elapsed_ns: start.elapsed().as_nanos() as u64,
+                    backend: "verified".into(),
+                    ..Default::default()
+                }),
+                status: "rewound".into(),
+            })
+        };
+        // Both trees were hashed from open files under this lease and
+        // any reviewed revision was checked above. If there are no moves,
+        // there is no post-mutation state to verify or journal. A pending
+        // recovery must still sync prior moves and clear its marker.
         let Delta {
             paths: changed_files,
             roots,
             structural,
         } = compare(&expected, &before);
+        if pending.is_none() && roots.is_empty() {
+            let event = record(Vec::new())?;
+            log.append(event.clone())?;
+            return Ok(event);
+        }
         let temp = TempDir::new_in(&self.store)?;
         #[cfg(unix)]
         fs::set_permissions(
@@ -1542,23 +1617,7 @@ impl Workspace {
         #[cfg(unix)]
         self.sync_live_parents(&roots, &expected, pending.is_some())
             .context("restored directory sync failed, rewind still pending")?;
-        let event = StepRecord {
-            step_id: records.len() as u64 + 1,
-            timestamp: now()?,
-            action: None,
-            snapshot_id: id,
-            manifest_sha256: origin.manifest_sha256.clone(),
-            changed_files,
-            spawned_pids: vec![],
-            exit_code: Some(0),
-            latency_ms: start.elapsed().as_millis(),
-            timing: Some(ghost_core::Timing {
-                elapsed_ns: start.elapsed().as_nanos() as u64,
-                backend: "verified".into(),
-                ..Default::default()
-            }),
-            status: "rewound".into(),
-        };
+        let event = record(changed_files)?;
         log.append(event.clone()).with_context(|| {
             format!(
                 "workspace restored but ledger commit failed, prior data preserved at {}",
@@ -1955,7 +2014,7 @@ mod tests {
                     m.len(),
                 ),
             );
-            if [511, 512, 513, 2305].contains(&i) {
+            if [511, 512, 513, 2047, 2048, 2049, 2305].contains(&i) {
                 assert!(verify_tree(&root, ScanMode::Workspace, &expected)?);
             }
         }
@@ -1967,6 +2026,71 @@ mod tests {
             |_| bail!("read error"),
         );
         assert!(failed.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn digest_matches_standard_vectors_and_stream_boundaries() -> Result<()> {
+        let tmp = tempfile::NamedTempFile::new()?;
+        let path = tmp.path().canonicalize()?;
+        for (data, expected) in [
+            (
+                Vec::new(),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                b"abc".to_vec(),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                vec![b'a'; 1_000_000],
+                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            ),
+        ] {
+            fs::write(&path, data)?;
+            assert_eq!(sha256(&path)?, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verification_handles_component_order_and_modified_sibling() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        fs::create_dir(root.join("a"))?;
+        fs::write(root.join("a/b"), "inside")?;
+        fs::write(root.join("a-b"), "beside")?;
+        let tree = scan(&root, true)?;
+        assert!(!tree.keys().map(|p| p.as_os_str()).is_sorted());
+        assert!(verify_tree(&root, ScanMode::Workspace, &tree)?);
+        fs::write(root.join("a-b"), "edited")?;
+        assert!(!verify_tree(&root, ScanMode::Workspace, &tree)?);
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_rewind_checks_review_and_payload_before_logging() -> Result<()> {
+        let t = TempDir::new()?;
+        let root = t.path().canonicalize()?;
+        seed_project(&root)?;
+        let w = Workspace::lock(&root, true)?;
+        let base = guarded(&w)?;
+        let p = Path::new("src/sub/0");
+        fs::write(root.join(p), "changed")?;
+        let snap = guarded(&w)?;
+        assert!(w.rewind_reviewed(snap.id, &revision(&base.tree)?).is_err());
+        let verified = w.rewind_reviewed(snap.id, &revision(&snap.tree)?)?;
+        assert!(verified.changed_files.is_empty());
+        assert_eq!(verified.status, "rewound");
+        assert_eq!(w.ledger().read()?.len(), 3);
+        assert_eq!(Workspace::pending_operation(&root, 3)?, None);
+        fs::write(
+            snap.source_dir(p).context("missing patch")?.join(p),
+            "corrupt",
+        )?;
+        assert!(w.rewind_to(snap.id).is_err());
+        assert_eq!(fs::read(root.join(p))?, b"changed");
+        assert_eq!(w.ledger().read()?.len(), 3);
         Ok(())
     }
 

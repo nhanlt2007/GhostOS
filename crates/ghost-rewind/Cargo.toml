@@ -21,3 +21,8 @@ serde_json.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 rustix = { version = "1", features = ["fs"] }
+
+# RustCrypto 0.10 gates ARM SHA-256 runtime dispatch behind this feature.
+# Keep other targets on their existing backends, including cross-built musl.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
