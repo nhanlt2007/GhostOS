@@ -95,7 +95,10 @@ enum Cmd {
     Checkpoint,
     /// Save an initial checkpoint and follow persistent changes until Ctrl+C or a limit.
     Watch {
-        /// Delay between filesystem polls in milliseconds.
+        /// Filesystem event source.
+        #[arg(long, value_enum, default_value = "auto")]
+        backend: watch::Backend,
+        /// Idle interval or delay between metadata polls in milliseconds.
         #[arg(long, default_value_t = 1000, value_parser=clap::value_parser!(u64).range(100..=60000))]
         poll_ms: u64,
         /// Rehash even if metadata is unchanged after this many polls.
@@ -242,11 +245,19 @@ fn start() -> Result<()> {
             )
         }
         Cmd::Watch {
+            backend,
             poll_ms,
             verify_every,
             max_checkpoints,
             max_polls,
-        } => watch::run(&root, poll_ms, verify_every, max_checkpoints, max_polls),
+        } => watch::run(
+            &root,
+            backend,
+            poll_ms,
+            verify_every,
+            max_checkpoints,
+            max_polls,
+        ),
         Cmd::Checkpoint => {
             let w = Workspace::lock(&root, false)?;
             let (s, d) = checkpoint(&w)?;
@@ -627,6 +638,16 @@ fn checkpoint(w: &Workspace) -> Result<(ghost_rewind::Snapshot, Duration)> {
         command: "checkpoint".into(),
     };
     let s = w.begin_guarded(&a)?;
+    finish_checkpoint(w, s, a, now, start)
+}
+
+fn finish_checkpoint(
+    w: &Workspace,
+    s: ghost_rewind::Snapshot,
+    a: Action,
+    now: u128,
+    start: Instant,
+) -> Result<(ghost_rewind::Snapshot, Duration)> {
     let d = start.elapsed();
     w.ledger().append(StepRecord {
         step_id: s.id,

@@ -37,7 +37,7 @@ def state(root, structural):
     assert managed == {"src"}
     return digest(src)
 
-def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False):
+def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False):
     roots = {}
     methods = ("Baseline","GhostOS") if baseline else ("Git","cp -r","GhostOS")
     for name in methods:
@@ -86,7 +86,7 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False):
                 if "cow=true reuse=false" not in result:
                     raise RuntimeError(f"Expected native CoW without exact reuse, got {result}")
                 if incremental:
-                    patch = name == "GhostOS" and i >= 0
+                    patch = (paired or name == "GhostOS") and i >= 0
                     if ("incremental=true" in result) != patch:
                         raise RuntimeError(f"Unexpected checkpoint backend: {result}")
                     step = int(result.split()[0].split("=")[1])
@@ -146,13 +146,15 @@ if __name__=="__main__":
     scenarios.add_argument("--remove-module",action="store_true",help="Compare recovery after deleting a separate ten-file directory")
     ap.add_argument("--output",type=Path)
     scenarios.add_argument("--incremental",action="store_true",help="Separate round zero (full base) from subsequent single-file checkpoints")
+    scenarios.add_argument("--paired-incremental",action="store_true",help="Require one-file patches from BOTH release builds after round zero")
     args=ap.parse_args()
+    args.incremental = args.incremental or args.paired_incremental
     if not 1<=args.rounds<=100 or not all(20<=s<50000 for s in args.sizes):
         ap.error("Use 1 to 100 rounds and 20 to 49,999 files")
     if not __debug__:
         ap.error("Run without -O to enable independent digest verification")
     if args.incremental and (not args.baseline or min(args.sizes)<128):
-        ap.error("--incremental needs a full-only --baseline and at least 128 files")
+        ap.error("Incremental scenarios require --baseline and at least 128 files")
     if (args.remove_module or args.nested_module) and not args.baseline:
         ap.error("Directory scenarios require --baseline")
     if args.baseline:
@@ -163,6 +165,6 @@ if __name__=="__main__":
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
     table([row for row in data if row["round"]>0])

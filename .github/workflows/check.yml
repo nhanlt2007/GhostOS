@@ -21,6 +21,7 @@ jobs:
           cargo build --locked --release -p ghost-cli
           cp target/release/ghost ./ghost
           python3 scripts/check-mcp.py
+          python3 scripts/check-watch.py --backend native --files 256
           python3 scripts/repo-check.py --replay scripts/recorded-plan.json
   portability:
     strategy:
@@ -37,6 +38,7 @@ jobs:
       - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo build --locked -p ghost-cli
       - run: python scripts/check-mcp.py --bin-dir target/debug
+      - run: python scripts/check-watch.py --bin-dir target/debug --backend native --files 256
   dependencies:
     runs-on: macos-latest
     timeout-minutes: 25

@@ -4,6 +4,32 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Native watching and verified recovery
+
+Both release builds used the incremental backend on the same APFS volume. One file changed between checkpoints. Each timed rewind had ten edits, ten additions and ten deletions to undo. All 42 restored trees passed independent name and content checks. The harness also verified that each incremental patch contained just the marker file. [Raw nanosecond samples](benchmarks/native-10k.json)
+
+| 10,000 files | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|:---|---:|---:|---:|---:|
+| [332dd33](https://github.com/nhanlt2007/GhostOS/commit/332dd330b76cda19d655a24e5f24a01f68e74408) | 288.013 | 314.474 | 373.569 | 457.441 |
+| Native watcher build | 275.767 | 317.987 | 361.289 | 400.538 |
+
+Twenty pairs alternated CLI order. The timer includes process startup and excludes the independent Python checks. The new build won 15 of 20 snapshot pairs and 16 of 20 rewind pairs. Snapshot p50 fell 4.25% and rewind p50 fell 3.29%. The slowest snapshot rose 1.12% and the slowest rewind fell 12.44%. Nearest-rank p99 is the maximum of 20 here. These small samples and variable host load limit conclusions about tail latency. Compare within this table only. Both operations remain above the 20 ms and 15 ms targets.
+
+The separate first full snapshot took 1119.556 ms on the baseline and 1183.298 ms on the candidate. Their first rewinds took 460.179 and 409.470 ms. These round-zero observations are excluded from the table.
+
+Large guarded captures can verify the previous base while hashing live files. Rewind overlaps manifest decoding with the live scan, writes a recovery marker and checks the entire restored tree against the manifest. The CLI measurements above do not include waiting for filesystem events.
+
+**Watcher and interruption tests.** On macOS, the 10,000-file FSEvents test observed both an OS rescan request and an ordinary event. A separate polling run caught a same-size, same-mtime edit on a scheduled SHA-256 audit. Each mode restored two states checked byte for byte. The Rust tests kill a child process after checkpoint publication, midway through a multi-file restore and after ledger commit. See [interrupted rewinds](SECURITY.md#interrupted-rewinds) for the required recovery steps and limitations.
+
+To reproduce, place a release binary of `332dd33` at `../ghost-before` and the candidate at `./ghost`.
+
+```sh
+python3 benchmarks/run_bench.py --paired-incremental --baseline ../ghost-before --sizes 10000 --rounds 20 --output native-10k.json
+python3 scripts/check-watch.py --backend native
+python3 scripts/check-watch.py --backend poll
+cargo test --locked -p ghost-rewind recovery::tests
+```
+
 ### Incremental checkpoints on APFS
 
 One file changed between checkpoints in each 10,000-file Git workspace. For each release build we measured an initial full checkpoint separately, then alternated the order of ten timed pairs. All operations include CLI startup. [Raw measurements including round zero](benchmarks/incremental-10k.json)

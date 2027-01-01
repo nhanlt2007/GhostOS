@@ -376,6 +376,8 @@ fn watch_audits_idle_workspace_without_duplicate_checkpoints() -> Result<()> {
         root,
         &[
             "watch",
+            "--backend",
+            "poll",
             "--poll-ms",
             "100",
             "--verify-every",

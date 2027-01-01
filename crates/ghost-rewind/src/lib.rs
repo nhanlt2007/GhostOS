@@ -1,5 +1,6 @@
 //! Locked, verified checkpoints and workspace recovery.
 mod incremental;
+mod recovery;
 use anyhow::{bail, ensure, Context, Result};
 use ghost_core::{directory, internal_file, now, private_dir, Action, StateLedger, StepRecord};
 use incremental::{source, Patch};
@@ -213,7 +214,8 @@ fn walk(
         ensure!(rel.to_str().is_some(), "non-UTF8 path");
         if workspace {
             ensure!(
-                !ghost_core::reserved(&rel),
+                // Every ancestor already passed this check when we entered it.
+                !ghost_core::reserved(Path::new(rel.file_name().context("missing entry name")?)),
                 "restricted entry found. Choose a clean project workspace"
             );
         }
@@ -293,7 +295,7 @@ impl Workspace {
         Ok(WatchStamp(hints.into_iter().collect()))
     }
 }
-fn scan(root: &Path, workspace: bool) -> Result<Tree> {
+fn scan_nodes(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, Option<Node>)>> {
     directory(root, false)?;
     #[cfg(target_os = "macos")]
     let dir = pin_dir(root)?;
@@ -338,7 +340,25 @@ fn scan(root: &Path, workspace: bool) -> Result<Tree> {
             "scan root replaced"
         );
     }
-    nodes
+    Ok(nodes)
+}
+
+fn verify_tree(root: &Path, workspace: bool, expected: &Tree) -> Result<bool> {
+    let mut nodes = scan_nodes(root, workspace)?;
+    if nodes.len() != expected.len() {
+        return Ok(false);
+    }
+    // Match the canonical manifest ordering without building a second tree
+    // of owned paths and strings for a pass that only needs equality.
+    nodes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(nodes
+        .iter()
+        .zip(expected)
+        .all(|((path, node), (key, value))| path == key && node.as_ref() == Some(value)))
+}
+
+fn scan(root: &Path, workspace: bool) -> Result<Tree> {
+    scan_nodes(root, workspace)?
         .into_iter()
         .map(|(path, node)| Ok((path, node.context("incomplete scan")?)))
         .collect()
@@ -566,7 +586,7 @@ fn replicate(src: &Path, dst: &Path, tree: &Tree, prefer_clone: bool) -> Result<
             .collect();
         cp(&paths, dst, false)?;
     }
-    ensure!(scan(dst, false)? == *tree, "copy verification failed");
+    ensure!(verify_tree(dst, false, tree)?, "copy verification failed");
     Ok(cow)
 }
 // Stage the minimal disjoint subtrees. Group siblings so the copy fallback
@@ -740,7 +760,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Verify that no files, links or directories have drifted since capture.
     pub fn current(&self) -> Result<bool> {
-        Ok(scan(&self.root, true)? == self.tree)
+        verify_tree(&self.root, true, &self.tree)
     }
     /// Produce an independent test tree without following symlinks into the host.
     pub fn fork(&self, destination: &Path) -> Result<bool> {
@@ -905,7 +925,14 @@ impl Workspace {
             interrupt,
             rewinding,
         };
-        w.recover_pending()?;
+        if let Some(id) = w.interrupted_rewind()? {
+            ensure!(
+                rewinding,
+                "interrupted rewind to step {id}. Preserve the workspace and .ghostos/snapshots before explicitly retrying ghost rewind {id}"
+            );
+        } else {
+            w.recover_pending()?;
+        }
         Ok(w)
     }
     /// Check whether a different process has requested rollback.
@@ -932,7 +959,22 @@ impl Workspace {
     }
     /// Reuse an identical, independently verified snapshot in guarded mode only.
     pub fn begin_guarded(&self, action: &Action) -> Result<Snapshot> {
-        self.capture_impl(true, Some(action), true)
+        self.capture_impl(true, Some(action), true, None)
+    }
+    /// Compare against a watcher checkpoint and capture the exact scan that
+    /// detected the change. Only this lease may supply a pre-scanned tree.
+    pub fn begin_if_changed(
+        &self,
+        action: &Action,
+        previous: &Snapshot,
+    ) -> Result<Option<Snapshot>> {
+        ensure!(previous.root == self.root, "watcher workspace changed");
+        let tree = scan(&self.root, true)?;
+        if previous.tree == tree {
+            return Ok(None);
+        }
+        self.capture_impl(true, Some(action), true, Some(tree))
+            .map(Some)
     }
     /// Open a checkpoint for inspection after verifying its manifest and payload.
     pub fn inspect(&self, id: u64) -> Result<Snapshot> {
@@ -994,19 +1036,24 @@ impl Workspace {
         Ok(())
     }
     fn capture(&self, prefer_clone: bool, action: Option<&Action>) -> Result<Snapshot> {
-        self.capture_impl(prefer_clone, action, false)
+        self.capture_impl(prefer_clone, action, false, None)
     }
     fn capture_impl(
         &self,
         prefer_clone: bool,
         action: Option<&Action>,
         dedup: bool,
+        scanned: Option<Tree>,
     ) -> Result<Snapshot> {
         private_dir(&self.root.join(".ghostos"), false)?;
         private_dir(&self.store, false)?;
         ensure!(
             fs::read_dir(&self.store)?.take(MAX_SNAPSHOTS).count() < MAX_SNAPSHOTS,
             "snapshot limit reached (256). Archive the project and history together."
+        );
+        ensure!(
+            self.interrupted_rewind()?.is_none(),
+            "interrupted rewind requires explicit recovery"
         );
         let history = self.ledger().read()?;
         let id = history.len() as u64 + 1;
@@ -1016,7 +1063,37 @@ impl Workspace {
             "uncommitted snapshot {} exists, inspect before retrying",
             dest.display()
         );
-        let tree = scan(&self.root, true)?;
+        // For large guarded projects, overlap hashing the live tree with
+        // verification of the most recent full base. Both digests are still
+        // computed from open files. No watcher hint is used as proof.
+        let candidate = history.iter().rev().find(|r| r.action.is_some());
+        let prefetch = candidate.filter(|last| {
+            dedup
+                && prefer_clone
+                && self
+                    .store
+                    .join(last.snapshot_id.to_string())
+                    .join("manifest.json")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.len() >= 128 * 1024)
+        });
+        let (tree, base) = if let Some(tree) = scanned {
+            (tree, None)
+        } else if let Some(last) = prefetch {
+            std::thread::scope(|scope| -> Result<_> {
+                let handle = scope.spawn(|| {
+                    self.owner(last.snapshot_id)
+                        .and_then(|id| self.full_data(id, &history))
+                });
+                let live = scan(&self.root, true)?;
+                let base = handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("base reader failed"))?;
+                Ok((live, Some(base)))
+            })?
+        } else {
+            (scan(&self.root, true)?, None)
+        };
         let temp = TempDir::new_in(&self.store)?;
         #[cfg(unix)]
         fs::set_permissions(
@@ -1033,18 +1110,20 @@ impl Workspace {
         } else {
             None
         };
-        let delta = if previous.is_none() && dedup && prefer_clone {
-            self.incremental(&tree, &history, temp.path(), &dest)?
-        } else {
-            None
-        };
         let (data, patch, cow) = if let Some(record) = previous {
-            let (data, patch) = self.verify_payload(record.snapshot_id, &tree, &history)?;
+            let (data, patch) = self.verify_with_base(record.snapshot_id, &tree, &history, base)?;
             let owner = self.owner(record.snapshot_id)?;
             save_meta(&temp.path().join("base"), &serde_json::to_vec(&owner)?)?;
             (data, patch, false)
-        } else if let Some((base, patch, cow)) = delta {
-            (base, Some(patch), cow)
+        } else if let Some((data, patch, cow)) = self.incremental(
+            &tree,
+            &history,
+            temp.path(),
+            &dest,
+            base,
+            dedup && prefer_clone,
+        )? {
+            (data, Some(patch), cow)
         } else {
             let cow = replicate(&self.root, &temp.path().join("data"), &tree, prefer_clone)?;
             (dest.join("data"), None, cow)
@@ -1070,6 +1149,8 @@ impl Workspace {
             )?;
         }
         move_exclusive(temp.path(), &dest)?;
+        #[cfg(test)]
+        recovery::pause_for_kill("published");
         Ok(Snapshot {
             id,
             cow,
@@ -1112,6 +1193,13 @@ impl Workspace {
     fn restore(&self, id: u64, expected_live: Option<&str>) -> Result<StepRecord> {
         let start = Instant::now();
         let log = self.ledger();
+        let pending = self.interrupted_rewind()?;
+        if let Some(target) = pending {
+            ensure!(
+                id == target && expected_live.is_none() && self.rewinding,
+                "interrupted rewind. Preserve prior files and explicitly retry ghost rewind {target}"
+            );
+        }
         let records = log.read()?;
         let origin = records
             .iter()
@@ -1120,19 +1208,20 @@ impl Workspace {
         private_dir(&self.store, false)?;
         let dir = self.store.join(id.to_string());
         private_dir(&dir, false)?;
-        let bytes = metadata_bytes(&dir.join("manifest.json"))?;
-        ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == origin.manifest_sha256,
-            "manifest digest mismatch"
-        );
-        let expected: Tree = serde_json::from_slice(&bytes)?;
-        let (before, (src, patch)) = std::thread::scope(|scope| -> Result<_> {
-            let handle = scope.spawn(|| self.verify_payload(id, &expected, &records));
-            let live = scan(&self.root, true)?;
-            let payload = handle
+        // Read and decode the saved manifest while walking the live tree.
+        let (before, expected, (src, patch)) = std::thread::scope(|scope| -> Result<_> {
+            let live = scope.spawn(|| scan(&self.root, true));
+            let bytes = metadata_bytes(&dir.join("manifest.json"))?;
+            ensure!(
+                format!("{:x}", Sha256::digest(&bytes)) == origin.manifest_sha256,
+                "manifest digest mismatch"
+            );
+            let expected: Tree = serde_json::from_slice(&bytes)?;
+            let payload = self.verify_payload(id, &expected, &records)?;
+            let before = live
                 .join()
-                .map_err(|_| anyhow::anyhow!("snapshot reader failed"))??;
-            Ok((live, payload))
+                .map_err(|_| anyhow::anyhow!("workspace reader failed"))??;
+            Ok((before, expected, payload))
         })?;
         if let Some(digest) = expected_live {
             ensure!(revision(&before)?==digest,"workspace changed since action or preview. Nothing restored. Review ghost diff {id}");
@@ -1173,6 +1262,9 @@ impl Workspace {
             }
         }
         // Preserve the pre-rewind tree until verification AND ledger commit succeed.
+        if pending.is_none() {
+            self.start_rewind(temp.path(), records.len() as u64 + 1, id)?;
+        }
         let transaction = temp.keep();
         let mut moves = Vec::new();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1217,11 +1309,15 @@ impl Workspace {
                         let dest = to.join(p.strip_prefix(from)?);
                         move_exclusive(&p, &dest)?;
                         moves.push((p, dest));
+                        #[cfg(test)]
+                        if moves.len() == 1 {
+                            recovery::pause_for_kill("first-move");
+                        }
                     }
                 }
             }
             ensure!(
-                scan(&self.root, true)? == expected,
+                verify_tree(&self.root, true, &expected)?,
                 "restored SHA-256 mismatch"
             );
             Ok(())
@@ -1240,6 +1336,9 @@ impl Workspace {
                         transaction.display()
                     )
                 }
+            }
+            if pending.is_none() {
+                self.clear_marker()?;
             }
             fs::remove_dir_all(&transaction)?;
             return Err(err);
@@ -1267,6 +1366,9 @@ impl Workspace {
                 transaction.display()
             )
         })?;
+        #[cfg(test)]
+        recovery::pause_for_kill("committed");
+        self.clear_marker()?;
         fs::remove_dir_all(transaction)?;
         Ok(event)
     }
@@ -1306,6 +1408,40 @@ mod tests {
         })?;
         record(w, &snapshot)?;
         Ok(snapshot)
+    }
+
+    #[test]
+    fn large_prefetch_reuse_verifies_base_and_patch() -> Result<()> {
+        let temp = TempDir::new()?;
+        let root = temp.path().canonicalize()?;
+        let w = Workspace::lock(&root, false)?;
+        fs::create_dir(root.join("src"))?;
+        for i in 0..1500 {
+            fs::write(root.join(format!("src/source-file-{i}.rs")), "old")?;
+        }
+        let base = guarded(&w)?;
+        assert!(base.index_bytes()? >= 128 * 1024);
+        let path = Path::new("src/source-file-0.rs");
+        let action = Action::ReadFile {
+            path: path.to_owned(),
+        };
+        assert!(w.begin_if_changed(&action, &base)?.is_none());
+        fs::write(root.join(path), "new")?;
+        let patch = w
+            .begin_if_changed(&action, &base)?
+            .context("missing watcher capture")?;
+        record(&w, &patch)?;
+        assert_eq!(patch.patch_files(), Some(1));
+        assert!(guarded(&w)?.reused);
+        let saved = patch.source_dir(path).context("missing patch")?.join(path);
+        fs::write(&saved, "bad")?;
+        assert!(w.begin_guarded(&action).is_err());
+        fs::write(&saved, "new")?;
+        fs::write(base.data.join("src/source-file-1000.rs"), "bad")?;
+        assert!(w.begin_guarded(&action).is_err());
+        assert_eq!(fs::read(root.join(path))?, b"new");
+        assert_eq!(w.ledger().read()?.len(), 3);
+        Ok(())
     }
 
     #[test]

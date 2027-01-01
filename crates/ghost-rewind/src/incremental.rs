@@ -2,7 +2,8 @@
 //! The ordinary complete manifest stays authoritative, including for deletions.
 use super::*;
 
-pub(super) const MIN_NODES: usize = 128;
+type VerifiedBase = (u64, PathBuf, Tree);
+const MIN_NODES: usize = 128;
 
 pub(super) struct Patch {
     pub dir: PathBuf,
@@ -136,7 +137,7 @@ impl Workspace {
         Ok(owner)
     }
 
-    fn full_data(&self, owner: u64, log: &[StepRecord]) -> Result<(u64, PathBuf, Tree)> {
+    pub(super) fn full_data(&self, owner: u64, log: &[StepRecord]) -> Result<(u64, PathBuf, Tree)> {
         let dir = self.store.join(owner.to_string());
         let base = reference(&dir, "parent", owner)?.unwrap_or(owner);
         let root = self.store.join(base.to_string());
@@ -165,14 +166,34 @@ impl Workspace {
         tree: &Tree,
         log: &[StepRecord],
     ) -> Result<(PathBuf, Option<Patch>)> {
+        self.verify_with_base(id, tree, log, None)
+    }
+    pub(super) fn verify_with_base(
+        &self,
+        id: u64,
+        tree: &Tree,
+        log: &[StepRecord],
+        prefetched: Option<Result<VerifiedBase>>,
+    ) -> Result<(PathBuf, Option<Patch>)> {
         let owner = self.owner(id)?;
         let dir = self.store.join(owner.to_string());
-        if reference(&dir, "parent", owner)?.is_none() {
+        let parent = reference(&dir, "parent", owner)?;
+        let cached = prefetched
+            .and_then(Result::ok)
+            .filter(|(id, _, _)| *id == parent.unwrap_or(owner));
+        if parent.is_none() {
             let data = dir.join("data");
-            ensure!(scan(&data, false)? == *tree, "snapshot SHA-256 mismatch");
+            let actual = match cached {
+                Some((_, _, base)) => base,
+                None => scan(&data, false)?,
+            };
+            ensure!(actual == *tree, "snapshot SHA-256 mismatch");
             return Ok((data, None));
         }
-        let (_, data, base) = self.full_data(owner, log)?;
+        let (_, data, base) = match cached {
+            Some(base) => base,
+            None => self.full_data(owner, log)?,
+        };
         let (selected, files) = plan(&base, tree).context("invalid incremental manifest")?;
         let patch = Patch {
             dir: dir.join("patch"),
@@ -191,15 +212,19 @@ impl Workspace {
         history: &[StepRecord],
         temp: &Path,
         dest: &Path,
+        prefetched: Option<Result<VerifiedBase>>,
+        enabled: bool,
     ) -> Result<Option<(PathBuf, Patch, bool)>> {
-        if tree.len() < MIN_NODES {
+        if !enabled || tree.len() < MIN_NODES {
             return Ok(None);
         }
         let Some(last) = history.iter().rev().find(|r| r.action.is_some()) else {
             return Ok(None);
         };
-        let owner = self.owner(last.snapshot_id)?;
-        let (parent, data, base) = self.full_data(owner, history)?;
+        let (parent, data, base) = match prefetched {
+            Some(result) => result?,
+            None => self.full_data(self.owner(last.snapshot_id)?, history)?,
+        };
         let Some((selected, files)) = plan(&base, tree) else {
             return Ok(None);
         };

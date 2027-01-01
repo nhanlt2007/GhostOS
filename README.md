@@ -71,9 +71,13 @@ In a disposable project, run the following in one terminal and edit files in ano
 ghost watch --poll-ms 1000 --verify-every 30 --max-checkpoints 32
 ```
 
-Wait for the first step before editing. GhostOS saves the initial state, polls file metadata and runs a full SHA-256 comparison when it sees a change or every 30 polls. A persistent edit with the same size and modification time is detected on the next audit. Press Ctrl+C to stop. The defaults stop after 32 checkpoints including the initial one, or 3,600 polls. Use `ghost diff STEP` before `ghost rewind STEP`.
+Wait for the first checkpoint before editing. The default `--backend auto` uses FSEvents on macOS, inotify on Linux and ReadDirectoryChangesW on Windows. It switches to metadata polling if the driver fails. Select `--backend native` to require OS events or `--backend poll` for a polling-only session. The CLI prints the active backend.
 
-Polling can miss edits that disappear between checks. Use `ghost checkpoint` immediately before an external command when the exact pre-command state matters. Stop other writers before restoring.
+GhostOS groups save bursts over 40 ms. A notification or an OS rescan request triggers SHA-256 verification. On an idle native tick the watcher skips the directory walk, except for a full audit every 30 iterations. A polling session also checks metadata each tick. Press Ctrl+C to stop. The defaults stop after 32 checkpoints including the initial one, or 3,600 iterations. Busy editors can reach those limits earlier.
+
+A transient edit can disappear before a scan. Run `ghost checkpoint` immediately before an external command when the exact pre-command state matters. Stop writers and review `ghost diff STEP` before `ghost rewind STEP`.
+
+**After an interrupted rewind**, preserve a separate copy of the entire project including `.ghostos`. If GhostOS reports an unfinished rewind, only the explicit `ghost rewind STEP` for the indicated target can resume recovery. This discards subsequent edits. Check the preserved copy before retrying. [Recovery boundaries](SECURITY.md#interrupted-rewinds)
 
 Guarded actions, MCP and explicit checkpoints automatically reuse identical trees. For projects with at least 128 entries, small file changes can share one verified full base. Each patch stores the added or modified files relative to that base. The full manifest records which files remain. Directory changes, symlinks or changes exceeding a quarter of the current entries trigger a full snapshot. Keep the entire `.ghostos` directory together. Earlier binaries cannot read sparse checkpoints. [Measured costs on 10,000 files](RESULTS.md#incremental-checkpoints-on-apfs).
 
@@ -152,7 +156,8 @@ After building the release binary and copying it to `./ghost`, run the following
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 python3 scripts/check-mcp.py
-python3 scripts/check-watch.py
+python3 scripts/check-watch.py --backend native
+python3 scripts/check-watch.py --backend poll
 python3 scripts/check-race.py
 python3 scripts/record-tui.py frames.json
 swift scripts/render-tui.swift frames.json assets/demo_preview.gif

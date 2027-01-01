@@ -47,7 +47,11 @@ Chạy trong một bản sao dự án riêng và chờ bước đầu tiên xu�
 ghost watch --poll-ms 1000 --verify-every 30 --max-checkpoints 32
 ```
 
-GhostOS lưu trạng thái ban đầu, kiểm tra thông tin tệp mỗi 1.000 ms và so sánh SHA-256 khi có dấu hiệu thay đổi hoặc sau mỗi 30 lượt. Nhờ vậy, ngay cả khi kích thước và thời gian sửa tệp không đổi, lần kiểm tra định kỳ vẫn phát hiện nội dung khác. Nhấn Ctrl+C để dừng. Mặc định lệnh tự dừng sau 32 checkpoint hoặc 3.600 lượt quét.
+Mặc định, `--backend auto` dùng FSEvents trên macOS, inotify trên Linux và ReadDirectoryChangesW trên Windows. Nếu hệ điều hành không cung cấp được sự kiện, GhostOS chuyển sang quét định kỳ. Chọn `--backend native` để bắt buộc dùng sự kiện hệ điều hành hoặc `--backend poll` để chỉ quét định kỳ.
+
+GhostOS gom các sự kiện trong 40 ms và xác minh bằng SHA-256 trước khi lưu thay đổi. Khi không có sự kiện, chế độ native chỉ quét đầy đủ sau mỗi 30 vòng. Nhấn Ctrl+C để dừng. Mặc định lệnh tự dừng sau 32 checkpoint hoặc 3.600 vòng.
+
+Nếu rewind bị ngắt, hãy dừng các tiến trình ghi và sao lưu toàn bộ dự án kể cả `.ghostos`. Nếu GhostOS báo còn lần khôi phục dang dở, chỉ chạy lại `ghost rewind STEP` với đúng bước được thông báo sau khi đã kiểm tra bản sao. Lệnh sẽ loại bỏ mọi chỉnh sửa sau bước đó.
 
 Với dự án từ 128 mục trở lên, GhostOS có thể chỉ lưu các tệp mới hoặc đã sửa so với một bản đầy đủ. Mỗi checkpoint vẫn có danh sách tệp và mã SHA-256 riêng. Hãy giữ nguyên cả thư mục `.ghostos`. Phiên bản cũ không đọc được checkpoint tăng dần. [Xem số đo trên 10.000 tệp](RESULTS.md#incremental-checkpoints-on-apfs).
 
