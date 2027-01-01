@@ -11,7 +11,7 @@ MEDIA_SHA256='7b3194c92905ddaf6a394f2b08fbeb050da16d24602bc9ad67202db637ff559e'
 PREVIEW='assets/demo_preview.gif'
 PREVIEW_SHA256='b2324931cc9d6b86d791c8a2fd1bfcf44ca856bd027d76034cfdd77dbd3364da'
 NAMES={'assets/logo.svg','assets/banner.svg','Formula/ghostos.rb','RESULTS.md','benchmarks/run_bench.py','benchmarks/results.json',
-       'benchmarks/paired.json','benchmarks/paired-module.json','benchmarks/large.json','benchmarks/nested.json','benchmarks/apfs-10k.json','benchmarks/incremental-10k.json','benchmarks/native-10k.json',
+       'benchmarks/paired.json','benchmarks/paired-module.json','benchmarks/large.json','benchmarks/nested.json','benchmarks/apfs-10k.json','benchmarks/incremental-10k.json','benchmarks/native-10k.json','benchmarks/ledger-10k.json',
        'scripts/check-race.py','scripts/check-watch.py','scripts/check-mcp.py','scripts/record-tui.py','scripts/render-tui.swift','LICENSE','CHANGELOG.md','scripts/test-release.py','docs/demo.md','.gitignore','Cargo.toml','Cargo.lock','README.md','README.vi.md','SECURITY.md','CONTRIBUTING.md',
        'AX-Check.command','.github/workflows/check.yml','benches/latency.rs','benches/repo.py',
        'scripts/source-check.py','scripts/repair-demo.py','scripts/render-demo.swift','scripts/ollama-check.py','scripts/repo-check.py',

@@ -51,6 +51,8 @@ Mặc định, `--backend auto` dùng FSEvents trên macOS, inotify trên Linux 
 
 GhostOS gom các sự kiện trong 40 ms và xác minh bằng SHA-256 trước khi lưu thay đổi. Khi không có sự kiện, chế độ native chỉ quét đầy đủ sau mỗi 30 vòng. Nhấn Ctrl+C để dừng. Mặc định lệnh tự dừng sau 32 checkpoint hoặc 3.600 vòng.
 
+Sau lỗi ghi, dùng `ghost status` để xem nhật ký mà không kích hoạt khôi phục. Nếu có tiến trình đang ghi, hãy chờ nó hoàn thành. Nếu không còn tiến trình ghi, sao lưu cả dự án và `.ghostos`. Với `pending=checkpoint`, lần mở tiếp theo có khóa workspace sẽ xác minh bản sao trước khi ghi nhận bước bị ngắt. Nếu kiểm tra nhật ký thất bại, hãy dừng và giữ nguyên dữ liệu. [Chi tiết về lưu trữ](SECURITY.md#ledger-publication).
+
 Nếu rewind bị ngắt, hãy dừng các tiến trình ghi và sao lưu toàn bộ dự án kể cả `.ghostos`. Nếu GhostOS báo còn lần khôi phục dang dở, chỉ chạy lại `ghost rewind STEP` với đúng bước được thông báo sau khi đã kiểm tra bản sao. Lệnh sẽ loại bỏ mọi chỉnh sửa sau bước đó.
 
 Với dự án từ 128 mục trở lên, GhostOS có thể chỉ lưu các tệp mới hoặc đã sửa so với một bản đầy đủ. Mỗi checkpoint vẫn có danh sách tệp và mã SHA-256 riêng. Hãy giữ nguyên cả thư mục `.ghostos`. Phiên bản cũ không đọc được checkpoint tăng dần. [Xem số đo trên 10.000 tệp](RESULTS.md#incremental-checkpoints-on-apfs).

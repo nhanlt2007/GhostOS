@@ -52,6 +52,14 @@ Use [GitHub private vulnerability reporting](https://github.com/nhanlt2007/Ghost
 
 Include the exact tag or commit so the maintainer can reproduce the issue on the same build.
 
+## Ledger publication
+
+Writers serialize on the private `.ghostos/ledger.lock` file. GhostOS validates the entire JSONL history and its SHA-256 chain, writes the exact previous bytes plus one record to a private file in the same directory, syncs it and replaces `ledger.jsonl`. Readers see one complete generation. A failed staging write leaves the published ledger unchanged. A forced exit can leave unpublished `.ledger-*` files containing private history. They are never replayed. Keep the store private and allow room for a second ledger of up to 32 MiB during publication.
+
+On Unix the checkpoint, marker and ledger publication paths also request directory sync. A sync failure after replacement can leave the new generation visible. Inspect `ghost status` and `ghost log` before retrying. Windows uses a synced file and same-directory replacement without a directory sync. Never run concurrent writers from different GhostOS versions in one workspace.
+
+`ghost status` checks the committed ledger and reports a pending checkpoint or rewind marker without acquiring a workspace lease. This is a point-in-time observation. The operation may still be running. A valid ledger does not establish that all payloads or live files are intact. An incomplete or corrupted existing JSONL record blocks publication. GhostOS never truncates it to make a check pass.
+
 ## Interrupted rewinds
 
 Before making a live move, GhostOS publishes a private `.ghostos/rewind.pending` marker with the expected ledger sequence and target checkpoint. On restart a matching committed rewind clears the marker without replaying any moves. If interrupted earlier, normal workspace acquisition stops. The marker contains no paths or commands.

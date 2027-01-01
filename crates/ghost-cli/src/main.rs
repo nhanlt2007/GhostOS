@@ -289,10 +289,14 @@ fn start() -> Result<()> {
                     })
                     .unwrap_or("rewind");
                 println!(
-                    "{}\t{}\t{:.3}\t{}\t{:?}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{:?}\t{}\t{}",
                     s.step_id,
                     s.snapshot_id,
-                    s.ms(),
+                    if s.status == "interrupted" && s.timing.is_none() {
+                        "unknown".to_owned()
+                    } else {
+                        format!("{:.3}", s.ms())
+                    },
                     s.status,
                     s.exit_code,
                     action,
@@ -303,7 +307,15 @@ fn start() -> Result<()> {
         }
         Cmd::Status { ui } => {
             let log = StateLedger::new(&root).read()?;
-            println!("workspace={root:?} events={} ledger=verified", log.len());
+            let pending = Workspace::pending_operation(&root, log.len())?;
+            println!(
+                "workspace={root:?} events={} ledger=verified pending={}",
+                log.len(),
+                pending.unwrap_or("none")
+            );
+            if pending.is_some() {
+                eprintln!("Publication in progress or interrupted. If no writer is active, preserve the workspace and .ghostos before recovery.");
+            }
             if ui {
                 println!(
                     "{}",

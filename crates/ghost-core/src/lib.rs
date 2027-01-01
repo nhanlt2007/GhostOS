@@ -468,6 +468,22 @@ pub fn private_dir(path: &Path, create: bool) -> Result<()> {
     }
     Ok(())
 }
+/// Flush the containing directory after publishing a recovery record on Unix.
+/// Windows uses the file flush and same-directory replacement instead.
+pub fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        dir.sync_all()?;
+    }
+    #[cfg(windows)]
+    directory(path, false)?;
+    Ok(())
+}
+
 const LEDGER_BYTES: u64 = 32 * 1024 * 1024;
 /// A locked JSONL log. Each digest commits to the preceding line.
 pub struct StateLedger(PathBuf);
@@ -476,7 +492,16 @@ impl StateLedger {
     pub fn new(root: &Path) -> Self {
         Self(root.join(".ghostos"))
     }
-    fn decode(file: &File) -> Result<(Vec<StepRecord>, String)> {
+    fn contents(&self) -> Result<String> {
+        let path = self.0.join("ledger.jsonl");
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            other => {
+                other?;
+            }
+        }
+        let file = internal_file(&path, false)?;
+        fs2::FileExt::lock_shared(&file)?;
         let mut bytes = String::new();
         file.take(LEDGER_BYTES + 1).read_to_string(&mut bytes)?;
         ensure!(bytes.len() as u64 <= LEDGER_BYTES, "ledger exceeds 32 MiB");
@@ -484,6 +509,9 @@ impl StateLedger {
             bytes.is_empty() || bytes.ends_with('\n'),
             "partial ledger tail"
         );
+        Ok(bytes)
+    }
+    fn decode(bytes: &str) -> Result<(Vec<StepRecord>, String)> {
         let mut records = Vec::new();
         let mut prev = String::new();
         for (i, line) in bytes.lines().enumerate() {
@@ -505,20 +533,27 @@ impl StateLedger {
             return Ok(vec![]);
         }
         private_dir(&self.0, false)?;
-        let path = self.0.join("ledger.jsonl");
-        if !path.try_exists()? {
-            return Ok(vec![]);
-        }
-        let file = internal_file(&path, false)?;
-        fs2::FileExt::lock_shared(&file)?;
-        Ok(Self::decode(&file)?.0)
+        Ok(Self::decode(&self.contents()?)?.0)
     }
-    /// Serialize a line under an exclusive lock and sync it to disk.
+    /// Publish a complete, validated JSONL generation. The lock is separate
+    /// from the replaced inode so concurrent appenders cannot lose an entry.
     pub fn append(&self, record: StepRecord) -> Result<()> {
+        self.publish(record, |file, prefix, entry| {
+            file.write_all(prefix)?;
+            file.write_all(entry)?;
+            file.sync_all()
+        })
+    }
+    fn publish(
+        &self,
+        record: StepRecord,
+        write: impl FnOnce(&mut File, &[u8], &[u8]) -> std::io::Result<()>,
+    ) -> Result<()> {
         private_dir(&self.0, true)?;
-        let mut file = internal_file(&self.0.join("ledger.jsonl"), true)?;
-        fs2::FileExt::lock_exclusive(&file)?;
-        let (records, previous) = Self::decode(&file)?;
+        let lock = internal_file(&self.0.join("ledger.lock"), true)?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        let prefix = self.contents()?;
+        let (records, previous) = Self::decode(&prefix)?;
         ensure!(
             record.step_id == records.len() as u64 + 1,
             "stale ledger sequence"
@@ -536,14 +571,24 @@ impl StateLedger {
         })?;
         bytes.push(b'\n');
         ensure!(
-            file.metadata()?.len() + bytes.len() as u64 <= LEDGER_BYTES,
+            (prefix.len() + bytes.len()) as u64 <= LEDGER_BYTES,
             "ledger limit reached"
         );
-        file.write_all(&bytes)?;
-        file.sync_data()?;
+        let mut staged = tempfile::Builder::new()
+            .prefix(".ledger-")
+            .tempfile_in(&self.0)?;
+        write(staged.as_file_mut(), prefix.as_bytes(), &bytes)
+            .context("cannot stage ledger, existing history unchanged")?;
+        staged
+            .persist(self.0.join("ledger.jsonl"))
+            .map_err(|e| e.error)
+            .context("cannot publish ledger")?;
+        sync_directory(&self.0).context("ledger published but directory sync failed")?;
         Ok(())
     }
 }
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

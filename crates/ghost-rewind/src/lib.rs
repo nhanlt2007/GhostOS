@@ -157,7 +157,7 @@ fn save_meta(path: &Path, bytes: &[u8]) -> Result<()> {
     options.mode(0o600);
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
-    file.sync_data()?;
+    file.sync_all()?;
     Ok(())
 }
 fn entries(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, bool)>> {
@@ -1158,7 +1158,10 @@ impl Workspace {
                 &serde_json::to_vec(&event)?,
             )?;
         }
+        ghost_core::sync_directory(temp.path())?;
         move_exclusive(temp.path(), &dest)?;
+        ghost_core::sync_directory(&self.store)
+            .context("checkpoint published but snapshot directory sync failed")?;
         #[cfg(test)]
         recovery::pause_for_kill("published");
         Ok(Snapshot {

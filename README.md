@@ -77,6 +77,8 @@ GhostOS groups save bursts over 40 ms. A notification or an OS rescan request tr
 
 A transient edit can disappear before a scan. Run `ghost checkpoint` immediately before an external command when the exact pre-command state matters. Stop writers and review `ghost diff STEP` before `ghost rewind STEP`.
 
+**After a write failure**, run `ghost status`. This reads the committed history without starting recovery. A pending step may still be in progress. If no writer is active, preserve the project and its entire `.ghostos` directory before retrying. With `pending=checkpoint`, the next operation that acquires the workspace checks the saved intent and payload before recording the interrupted step. If the ledger itself fails validation, stop and preserve the files. [Storage and recovery](SECURITY.md#ledger-publication)
+
 **After an interrupted rewind**, preserve a separate copy of the entire project including `.ghostos`. If GhostOS reports an unfinished rewind, only the explicit `ghost rewind STEP` for the indicated target can resume recovery. This discards subsequent edits. Check the preserved copy before retrying. [Recovery boundaries](SECURITY.md#interrupted-rewinds)
 
 Guarded actions, MCP and explicit checkpoints automatically reuse identical trees. For projects with at least 128 entries, small file changes can share one verified full base. Each patch stores the added or modified files relative to that base. The full manifest records which files remain. Directory changes, symlinks or changes exceeding a quarter of the current entries trigger a full snapshot. Keep the entire `.ghostos` directory together. Earlier binaries cannot read sparse checkpoints. [Measured costs on 10,000 files](RESULTS.md#incremental-checkpoints-on-apfs).

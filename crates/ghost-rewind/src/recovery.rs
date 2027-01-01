@@ -2,7 +2,36 @@
 //! It never supplies paths to delete, rename, or follow on restart.
 use super::*;
 
+fn exists(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
 impl Workspace {
+    /// Read-only observation for status. A pending publication may still be
+    /// active. Do not acquire a workspace lease or replay an intent here.
+    pub fn pending_operation(root: &Path, committed: usize) -> Result<Option<&'static str>> {
+        let meta = root.join(".ghostos");
+        if !exists(&meta)? {
+            return Ok(None);
+        }
+        private_dir(&meta, false)?;
+        if exists(&meta.join("rewind.pending"))? {
+            return Ok(Some("rewind"));
+        }
+        let store = meta.join("snapshots");
+        if exists(&store)? {
+            private_dir(&store, false)?;
+            if exists(&store.join((committed + 1).to_string()))? {
+                return Ok(Some("checkpoint"));
+            }
+        }
+        Ok(None)
+    }
+
     fn marker(&self) -> PathBuf {
         self.root.join(".ghostos/rewind.pending")
     }
@@ -44,12 +73,15 @@ impl Workspace {
     pub(super) fn start_rewind(&self, staging: &Path, sequence: u64, target: u64) -> Result<()> {
         let path = staging.join("rewind.json");
         save_meta(&path, &serde_json::to_vec(&(sequence, target))?)?;
-        move_exclusive(&path, &self.marker())
+        move_exclusive(&path, &self.marker())?;
+        ghost_core::sync_directory(&self.root.join(".ghostos"))
+            .context("rewind marker published but directory sync failed")
     }
 
     pub(super) fn clear_marker(&self) -> Result<()> {
         fs::remove_file(self.marker())?;
-        Ok(())
+        ghost_core::sync_directory(&self.root.join(".ghostos"))
+            .context("rewind marker removed but directory sync failed")
     }
 }
 

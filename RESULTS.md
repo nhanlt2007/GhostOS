@@ -4,6 +4,27 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Ledger write failures and recovery
+
+The new writer stages a complete JSONL generation, syncs it and replaces the committed history. The test suite injects storage and I/O errors at four write boundaries, kills a subprocess during a partial write, checks that a reader sees the previous history and races eight writers for the same step. Exactly one publisher commits that sequence. Existing damaged or truncated histories are rejected without automatic edits.
+
+On Unix, two CLI tests set a file size limit in a child process to force the OS to reject the next ledger write. One test interrupts checkpoint publication and the other interrupts rewind after live moves. Both verify that the previous ledger bytes survive, status reports the pending operation and a retry produces exactly one recovery record. These tests do not simulate physical power loss. See [storage limits](SECURITY.md#ledger-publication).
+
+| 10,000 files on APFS | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|:---|---:|---:|---:|---:|
+| [ee9953b](https://github.com/nhanlt2007/GhostOS/commit/ee9953bbfd36a16152f0a2549eddcc2b08cd432b) | 218.835 | 235.227 | 286.175 | 313.790 |
+| Atomic ledger replacement | 218.158 | 245.887 | 290.570 | 325.641 |
+
+[Raw samples](benchmarks/ledger-10k.json) cover 20 alternating pairs plus one initial full snapshot per build. Snapshot p50 was essentially flat and rewind p50 increased 1.54%. The new writer was slower in 16 of 20 pairs for each operation. The p99 columns are the maxima of 20 observations. Publishing a complete ledger costs additional I/O as history grows. Each initial full snapshot is excluded from the percentiles. The baseline took 1110.637 ms to save and 274.965 ms to rewind in round zero. The candidate took 848.215 ms and 286.310 ms.
+
+Both binaries saved a one-file patch per measured round and restored ten edits, ten additions and ten deletions. The Python harness verified all 42 restored trees outside the timers. CLI startup is included. To reproduce, place the two release binaries at `../ghost-before` and `./ghost`.
+
+```sh
+cargo test --locked -p ghost-core ledger_tests
+cargo test --locked -p ghost-cli --test e2e file_limit
+python3 benchmarks/run_bench.py --paired-incremental --sizes 10000 --rounds 20 --baseline ../ghost-before --output ledger-10k.json
+```
+
 ### Native watching and verified recovery
 
 Both release builds used the incremental backend on the same APFS volume. One file changed between checkpoints. Each timed rewind had ten edits, ten additions and ten deletions to undo. All 42 restored trees passed independent name and content checks. The harness also verified that each incremental patch contained just the marker file. [Raw nanosecond samples](benchmarks/native-10k.json)

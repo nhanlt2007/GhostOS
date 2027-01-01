@@ -419,3 +419,96 @@ fn incremental_diff_reads_each_backing_tree_and_omits_deleted_files() -> Result<
     assert!(!root.join("f2").exists());
     Ok(())
 }
+
+#[test]
+fn status_without_history_is_read_only() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    assert!(ok(t.path(), &["status"])?.contains("pending=none"));
+    assert!(!t.path().join(".ghostos").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+fn limited_write(root: &Path, args: &[&str], limit: usize) -> Result<Output> {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ghost"));
+    command.args(args).current_dir(root).stdin(Stdio::null());
+    // SAFETY: only async-signal-safe calls in the forked child. Neither
+    // resource limits nor signal handlers in the parent are changed.
+    unsafe {
+        command.pre_exec(move || {
+            let cap = libc::rlimit {
+                rlim_cur: limit as libc::rlim_t,
+                rlim_max: limit as libc::rlim_t,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &cap) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(command.output()?)
+}
+
+#[cfg(unix)]
+#[test]
+fn file_limit_during_checkpoint_keeps_prior_history_and_recovers_once() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let live = root.join("a");
+    fs::write(&live, "first")?;
+    ok(root, &["checkpoint"])?;
+    let ledger = root.join(".ghostos/ledger.jsonl");
+    let before = fs::read(&ledger)?;
+    fs::write(&live, "next")?;
+    let failed = limited_write(root, &["checkpoint"], before.len() + 40)?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8(failed.stderr)?.contains("cannot stage ledger"));
+    for _ in 0..2 {
+        assert!(ok(root, &["status"])?.contains("pending=checkpoint"));
+        assert_eq!(fs::read(&ledger)?, before);
+        assert_eq!(fs::read(&live)?, b"next");
+    }
+    assert!(ok(root, &["checkpoint"])?.contains("step=3 "));
+    let log = ok(root, &["log"])?;
+    assert_eq!(log.matches("interrupted").count(), 1);
+    assert!(log.contains("unknown\tinterrupted"));
+    assert!(fs::read(&ledger)?.starts_with(&before));
+    assert!(ok(root, &["status"])?.contains("pending=none"));
+    fs::write(&live, "newer")?;
+    ok(root, &["rewind", "2"])?;
+    assert_eq!(fs::read(&live)?, b"next");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn file_limit_after_moves_blocks_new_edits_until_explicit_retry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let live = root.join("a");
+    fs::write(&live, "first")?;
+    ok(root, &["checkpoint"])?;
+    let ledger = root.join(".ghostos/ledger.jsonl");
+    let before = fs::read(&ledger)?;
+    fs::write(&live, "next")?;
+    let failed = limited_write(root, &["rewind", "1"], before.len() + 40)?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8(failed.stderr)?.contains("ledger commit failed"));
+    assert_eq!(fs::read(&live)?, b"first");
+    assert!(ok(root, &["status"])?.contains("pending=rewind"));
+    assert!(!cmd(root, &["checkpoint"])?.status.success());
+    assert_eq!(fs::read(&ledger)?, before);
+    let saved = fs::read_dir(root.join(".ghostos/snapshots"))?
+        .flatten()
+        .flat_map(|entry| [entry.path().join("old/a"), entry.path().join("new/a")])
+        .find(|p| fs::read(p).is_ok_and(|bytes| bytes == b"next"));
+    let saved = saved.ok_or_else(|| anyhow::anyhow!("prior file missing"))?;
+    ok(root, &["rewind", "1"])?;
+    assert_eq!(fs::read(saved)?, b"next");
+    assert_eq!(ok(root, &["log"])?.matches("rewound").count(), 1);
+    assert!(ok(root, &["status"])?.contains("pending=none"));
+    Ok(())
+}
