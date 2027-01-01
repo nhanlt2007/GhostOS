@@ -63,6 +63,20 @@ Use ↑ and ↓ to choose a step and Page Up or Page Down to scroll its diff. En
 
 The inspector shows the active PTY leader and private file payload measured at capture. APFS can share file data while still allocating metadata. The local ledger omits most command arguments. Historic previews are bounded, sensitive data is filtered and entries predating previews may have no diff.
 
+## Incremental checkpoints and file watching
+
+In a disposable project, run the following in one terminal and edit files in another.
+
+```sh
+ghost watch --poll-ms 1000 --verify-every 30 --max-checkpoints 32
+```
+
+Wait for the first step before editing. GhostOS saves the initial state, polls file metadata and runs a full SHA-256 comparison when it sees a change or every 30 polls. A persistent edit with the same size and modification time is detected on the next audit. Press Ctrl+C to stop. The defaults stop after 32 checkpoints including the initial one, or 3,600 polls. Use `ghost diff STEP` before `ghost rewind STEP`.
+
+Polling can miss edits that disappear between checks. Use `ghost checkpoint` immediately before an external command when the exact pre-command state matters. Stop other writers before restoring.
+
+Guarded actions, MCP and explicit checkpoints automatically reuse identical trees. For projects with at least 128 entries, small file changes can share one verified full base. Each patch stores the added or modified files relative to that base. The full manifest records which files remain. Directory changes, symlinks or changes exceeding a quarter of the current entries trigger a full snapshot. Keep the entire `.ghostos` directory together. Earlier binaries cannot read sparse checkpoints. [Measured costs on 10,000 files](RESULTS.md#incremental-checkpoints-on-apfs).
+
 ## Race three solutions
 
 Start with a trusted project and installed local Ollama models. Only the task and optional selected source are sent to the loopback model server after filtering. Choose a single model for three prompt variants or pass up to three names.
@@ -138,6 +152,7 @@ After building the release binary and copying it to `./ghost`, run the following
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 python3 scripts/check-mcp.py
+python3 scripts/check-watch.py
 python3 scripts/check-race.py
 python3 scripts/record-tui.py frames.json
 swift scripts/render-tui.swift frames.json assets/demo_preview.gif

@@ -50,7 +50,10 @@ pub(crate) fn diff(root: &Path, s: &Snapshot, paths: &[PathBuf]) -> String {
             break;
         }
         let name = super::printable(&p.to_string_lossy()).replace(['\n', '\t'], "?");
-        match (sample(s.data_dir(), p), sample(root, p)) {
+        let saved = s
+            .source_dir(p)
+            .map_or_else(|| Ok(String::new()), |dir| sample(dir, p));
+        match (saved, sample(root, p)) {
             (Ok(old), Ok(new)) if old != new => {
                 let diff = similar::TextDiff::configure()
                     .timeout(Duration::from_millis(30))

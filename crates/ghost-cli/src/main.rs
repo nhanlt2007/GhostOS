@@ -10,6 +10,7 @@ mod files;
 mod mcp;
 mod race;
 mod tui;
+mod watch;
 use anyhow::{bail, ensure, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use files::Target;
@@ -92,6 +93,21 @@ enum Cmd {
     },
     /// Save an explicit checkpoint before an external edit.
     Checkpoint,
+    /// Save an initial checkpoint and follow persistent changes until Ctrl+C or a limit.
+    Watch {
+        /// Delay between filesystem polls in milliseconds.
+        #[arg(long, default_value_t = 1000, value_parser=clap::value_parser!(u64).range(100..=60000))]
+        poll_ms: u64,
+        /// Rehash even if metadata is unchanged after this many polls.
+        #[arg(long, default_value_t = 30,value_parser=clap::value_parser!(u64).range(1..=3600))]
+        verify_every: u64,
+        /// Stop after this many checkpoints, counting the initial one.
+        #[arg(long, default_value_t = 32,value_parser=clap::value_parser!(u64).range(1..=256))]
+        max_checkpoints: u64,
+        /// Stop after this many polls even if no files changed.
+        #[arg(long, default_value_t = 3600,value_parser=clap::value_parser!(u64).range(1..))]
+        max_polls: u64,
+    },
     /// Serve four local tools over JSON-RPC stdio.
     Mcp {
         #[arg(long)]
@@ -225,16 +241,16 @@ fn start() -> Result<()> {
                 false,
             )
         }
+        Cmd::Watch {
+            poll_ms,
+            verify_every,
+            max_checkpoints,
+            max_polls,
+        } => watch::run(&root, poll_ms, verify_every, max_checkpoints, max_polls),
         Cmd::Checkpoint => {
             let w = Workspace::lock(&root, false)?;
             let (s, d) = checkpoint(&w)?;
-            println!(
-                "step={} checkpoint={:.3} ms cow={} reuse={}",
-                s.id,
-                d.as_secs_f64() * 1000.,
-                s.cow,
-                s.reused
-            );
+            report_checkpoint(&s, d);
             Ok(())
         }
         Cmd::Race {
@@ -538,6 +554,8 @@ fn run(
             record.ms(),
             if snap.reused {
                 "verified-reuse"
+            } else if snap.patch_files().is_some() {
+                "incremental"
             } else if snap.cow {
                 "CoW"
             } else {
@@ -588,6 +606,18 @@ fn demo(interactive: bool) -> Result<()> {
     );
     println!("PASS src/main.rs restored 100% | SHA-256 {before} | step 1 preserved");
     Ok(())
+}
+
+fn report_checkpoint(s: &ghost_rewind::Snapshot, d: Duration) {
+    println!(
+        "step={} checkpoint={:.3} ms cow={} reuse={} incremental={} patch_files={}",
+        s.id,
+        d.as_secs_f64() * 1000.,
+        s.cow,
+        s.reused,
+        s.patch_files().is_some() && !s.reused,
+        s.patch_files().filter(|_| !s.reused).unwrap_or(0)
+    );
 }
 
 fn checkpoint(w: &Workspace) -> Result<(ghost_rewind::Snapshot, Duration)> {

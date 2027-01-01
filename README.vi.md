@@ -16,7 +16,7 @@ Dùng `ghost checkpoint` trước khi cho trình soạn thảo sửa tệp. Mở
 
 ### Windows
 
-Dùng thư mục dự án riêng trên NTFS cục bộ. Thử `cargo run --locked --release -p ghost-cli -- demo` trong PowerShell để kiểm tra sửa tệp và khôi phục trong thư mục tạm. Windows hỗ trợ Guarded, kế hoạch có SHA-256 và MCP. ConPTY chỉ nhận một số lệnh cơ bản. Chưa hỗ trợ `race` trên Windows. Xem [giới hạn](SECURITY.md#windows) và [số đo trên APFS](RESULTS.md#large-and-nested-workspaces).
+Dùng thư mục dự án riêng trên NTFS cục bộ. Thử `cargo run --locked --release -p ghost-cli -- demo` trong PowerShell để kiểm tra sửa tệp và khôi phục trong thư mục tạm. Windows hỗ trợ Guarded, kế hoạch có SHA-256 và MCP. ConPTY chỉ nhận một số lệnh cơ bản. Chưa hỗ trợ `race` trên Windows. Xem [giới hạn](SECURITY.md#windows) và [số đo trên APFS](RESULTS.md#incremental-checkpoints-on-apfs).
 
 ### Demo sửa module Rust từ v0.4.0
 
@@ -38,6 +38,20 @@ cp "${CARGO_TARGET_DIR:-target}/release/ghost" ./ghost
 ```
 
 Demo ngoại tuyến sửa README ở bước 1 rồi xóa nhầm `src/main.rs` ở bước 2. GhostOS phát hiện tệp bị mất, khôi phục nó và kiểm tra SHA-256. README vẫn giữ thay đổi từ bước 1.
+
+## Snapshot tăng dần và theo dõi tệp
+
+Chạy trong một bản sao dự án riêng và chờ bước đầu tiên xuất hiện rồi mới sửa tệp ở cửa sổ khác.
+
+```sh
+ghost watch --poll-ms 1000 --verify-every 30 --max-checkpoints 32
+```
+
+GhostOS lưu trạng thái ban đầu, kiểm tra thông tin tệp mỗi 1.000 ms và so sánh SHA-256 khi có dấu hiệu thay đổi hoặc sau mỗi 30 lượt. Nhờ vậy, ngay cả khi kích thước và thời gian sửa tệp không đổi, lần kiểm tra định kỳ vẫn phát hiện nội dung khác. Nhấn Ctrl+C để dừng. Mặc định lệnh tự dừng sau 32 checkpoint hoặc 3.600 lượt quét.
+
+Với dự án từ 128 mục trở lên, GhostOS có thể chỉ lưu các tệp mới hoặc đã sửa so với một bản đầy đủ. Mỗi checkpoint vẫn có danh sách tệp và mã SHA-256 riêng. Hãy giữ nguyên cả thư mục `.ghostos`. Phiên bản cũ không đọc được checkpoint tăng dần. [Xem số đo trên 10.000 tệp](RESULTS.md#incremental-checkpoints-on-apfs).
+
+Thay đổi xuất hiện rồi biến mất giữa hai lần quét có thể bị bỏ lỡ. Dùng `ghost checkpoint` ngay trước lệnh quan trọng. Dừng các tiến trình đang ghi và xem `ghost diff STEP` trước khi chạy `ghost rewind STEP`.
 
 ## Chạy lại đúng kịch bản trong GIF
 

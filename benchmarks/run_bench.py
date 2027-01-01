@@ -37,7 +37,7 @@ def state(root, structural):
     assert managed == {"src"}
     return digest(src)
 
-def measure(n, rounds, tmp, baseline=None, structural=False):
+def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False):
     roots = {}
     methods = ("Baseline","GhostOS") if baseline else ("Git","cp -r","GhostOS")
     for name in methods:
@@ -59,7 +59,7 @@ def measure(n, rounds, tmp, baseline=None, structural=False):
         run(root,"git","add","src",*(["module"] if structural and structural != "nested" else []))
         run(root,"git","commit","-qm","base")
     rows = []
-    for i in range(rounds):
+    for i in range(-1 if incremental else 0,rounds):
         order = list(roots)
         expected = None
         offset = i % len(order)
@@ -81,9 +81,24 @@ def measure(n, rounds, tmp, baseline=None, structural=False):
                 run(root,"cp","-r",src,backup)
             else:
                 result = run(root,binary,"checkpoint")
-                if "cow=true reuse=false" not in result:
-                    raise RuntimeError(f"Expected a fresh native clone, got {result}")
             save = time.perf_counter_ns()-start
+            if name not in ("Git","cp -r"):
+                if "cow=true reuse=false" not in result:
+                    raise RuntimeError(f"Expected native CoW without exact reuse, got {result}")
+                if incremental:
+                    patch = name == "GhostOS" and i >= 0
+                    if ("incremental=true" in result) != patch:
+                        raise RuntimeError(f"Unexpected checkpoint backend: {result}")
+                    step = int(result.split()[0].split("=")[1])
+                    saved = root / ".ghostos" / "snapshots" / str(step)
+            if incremental:
+                if patch:
+                    assert "patch_files=1" in result.split()
+                    assert (saved/"parent").read_text()=="1"
+                    assert not (saved/"data").exists()
+                    assert sorted(p.relative_to(saved/"patch").as_posix() for p in (saved/"patch").rglob("*"))==["src","src/f0.rs"]
+                else:
+                    assert (saved/"data"/"src").is_dir()
             if structural:
                 shutil.rmtree((src if structural == "nested" else root)/"module")
             else:
@@ -105,6 +120,8 @@ def measure(n, rounds, tmp, baseline=None, structural=False):
             if backup.exists():
                 shutil.rmtree(backup)
             rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore))
+            if incremental:
+                rows[-1]["backend"] = "patch" if patch else "full"
             if structural:
                 rows[-1]["scenario"] = "remove-nested-module" if structural == "nested" else "remove-module"
             print(n,i+1,name,f"{save/1e6:.3f} ms / {restore/1e6:.3f} ms",flush=True)
@@ -128,11 +145,14 @@ if __name__=="__main__":
     scenarios.add_argument("--nested-module",action="store_true",help="Delete src/module while keeping its siblings")
     scenarios.add_argument("--remove-module",action="store_true",help="Compare recovery after deleting a separate ten-file directory")
     ap.add_argument("--output",type=Path)
+    scenarios.add_argument("--incremental",action="store_true",help="Separate round zero (full base) from subsequent single-file checkpoints")
     args=ap.parse_args()
     if not 1<=args.rounds<=100 or not all(20<=s<50000 for s in args.sizes):
         ap.error("Use 1 to 100 rounds and 20 to 49,999 files")
     if not __debug__:
         ap.error("Run without -O to enable independent digest verification")
+    if args.incremental and (not args.baseline or min(args.sizes)<128):
+        ap.error("--incremental needs a full-only --baseline and at least 128 files")
     if (args.remove_module or args.nested_module) and not args.baseline:
         ap.error("Directory scenarios require --baseline")
     if args.baseline:
@@ -143,6 +163,6 @@ if __name__=="__main__":
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
-    table(data)
+    table([row for row in data if row["round"]>0])

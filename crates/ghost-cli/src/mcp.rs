@@ -45,7 +45,7 @@ fn call(root: &Path, allow: bool, p: &Value) -> Result<Value> {
         "create_checkpoint" if args.is_empty() => {
             let w = Workspace::lock(root, false)?;
             let (s, t) = checkpoint(&w)?;
-            json!({"step":s.id,"cow":s.cow,"reuse":s.reused,"checkpoint_ms":t.as_secs_f64()*1e3})
+            json!({"step":s.id,"cow":s.cow,"reuse":s.reused,"incremental":s.patch_files().is_some() && !s.reused,"checkpoint_ms":t.as_secs_f64()*1e3})
         }
         "list_timeline" if args.is_empty() => {
             let log = StateLedger::new(root).read()?;

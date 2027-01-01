@@ -4,6 +4,30 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Incremental checkpoints on APFS
+
+One file changed between checkpoints in each 10,000-file Git workspace. For each release build we measured an initial full checkpoint separately, then alternated the order of ten timed pairs. All operations include CLI startup. [Raw measurements including round zero](benchmarks/incremental-10k.json)
+
+| Build | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|:---|---:|---:|---:|---:|
+| [060123f](https://github.com/nhanlt2007/GhostOS/commit/060123f7f02eeab391d693318211eac41538ad78) | 601.796 | 641.211 | 268.825 | 289.535 |
+| Incremental | 178.830 | 194.309 | 241.917 | 253.776 |
+
+The incremental snapshot took **70.3% less time** at p50. Rewind p50 fell **10.0%** in this run. Rewind still hashes the full saved base, its patch and the restored workspace. Filesystem and scheduler noise can affect both numbers. With ten samples per build, nearest-rank p50 is the fifth sorted time and p99 is the maximum. Neither operation met the 20 ms snapshot or 15 ms rewind goal.
+
+**First checkpoint.** In round zero, the baseline took 689.770 ms to save and 275.504 ms to rewind. The new build took 626.941 ms and 305.904 ms. These single observations are excluded from the table.
+
+**Workload.** Each file initially contains 1 KiB. Before each checkpoint the harness writes a new marker to `src/f0.rs`. The new build stored that one file relative to the same verified full base in all ten timed pairs. The harness checked the on-disk patch layout. Each rewind then had to undo ten edits, ten additions and ten deletions. An independent Python digest checked names and contents after all 22 restores. These results cover sparse edits. Large or structural changes may require a full copy.
+
+**Watcher.** A separate test preserved a file's size and mtime while replacing its contents. The periodic SHA-256 comparison found it in 69.722 ms on poll three. A new file triggered the metadata path on poll four. Both restores passed independent byte comparisons of all 10,000 files. Comparison times exclude the poll delay and subsequent checkpoint.
+
+To reproduce, put a release build of `060123f` at `../ghost-before` and the incremental release build at `./ghost`.
+
+```sh
+python3 benchmarks/run_bench.py --incremental --baseline ../ghost-before --sizes 10000 --rounds 10 --output incremental-10k.json
+python3 scripts/check-watch.py
+```
+
 ### 10,000 files on APFS
 
 Ten alternating pairs compare [1770030](https://github.com/nhanlt2007/GhostOS/commit/17700306f4c76aca599b0f69f9f90980de696b6c) with the directory-relative build. Both release binaries ran on the same volume. The timer includes CLI startup. [Raw samples in nanoseconds](benchmarks/apfs-10k.json)

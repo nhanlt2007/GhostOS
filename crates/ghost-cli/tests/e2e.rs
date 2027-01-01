@@ -366,3 +366,54 @@ fn refuses_junctions_and_unsupported_actions_before_edit() -> Result<()> {
     fs::remove_dir(p.join("link"))?;
     Ok(())
 }
+
+#[test]
+fn watch_audits_idle_workspace_without_duplicate_checkpoints() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let root = t.path();
+    fs::write(root.join("original"), "data")?;
+    let out = ok(
+        root,
+        &[
+            "watch",
+            "--poll-ms",
+            "100",
+            "--verify-every",
+            "1",
+            "--max-polls",
+            "1",
+        ],
+    )?;
+    assert!(out.contains("reason=audit") && out.contains("changed=false"));
+    assert!(out.contains("watch stopped checkpoints=1"));
+    assert!(!cmd(root, &["watch", "--verify-every", "0"])?
+        .status
+        .success());
+    Ok(())
+}
+
+#[test]
+fn incremental_diff_reads_each_backing_tree_and_omits_deleted_files() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let root = t.path();
+    for i in 0..140 {
+        fs::write(root.join(format!("f{i}")), "base text\n")?;
+    }
+    ok(root, &["checkpoint"])?;
+    fs::write(root.join("f1"), "patched text\n")?;
+    fs::remove_file(root.join("f2"))?;
+    let saved = ok(root, &["checkpoint"])?;
+    assert!(saved.contains("incremental=true patch_files=1"));
+    for i in 0..3 {
+        fs::write(root.join(format!("f{i}")), "live text\n")?;
+    }
+    let diff = ok(root, &["diff", "2"])?;
+    assert!(
+        diff.contains("-patched text") && diff.matches("-base text").count() == 1,
+        "{diff}"
+    );
+    ok(root, &["rewind", "2"])?;
+    assert_eq!(fs::read_to_string(root.join("f1"))?, "patched text\n");
+    assert!(!root.join("f2").exists());
+    Ok(())
+}
