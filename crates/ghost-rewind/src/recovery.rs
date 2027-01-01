@@ -140,7 +140,8 @@ mod tests {
         if std::env::var("GHOST_TEST_PAUSE")? == "published" {
             w.begin_guarded(&Action::ReadFile { path: "a".into() })?;
         } else {
-            w.rewind_to(1)?;
+            let step = std::env::var("GHOST_TEST_STEP").unwrap_or_else(|_| "1".into());
+            w.rewind_to(step.parse()?)?;
         }
         bail!("child resumed unexpectedly")
     }

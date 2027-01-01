@@ -4,6 +4,73 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Merkle checkpoints and VM power cuts
+
+For 20 single-file edits on APFS, total incremental manifest storage fell from **20,378,140 to 3,600 bytes** (99.982% smaller). Individual manifests used 1,018,907 bytes before and 180 bytes after. This measures logical `manifest.json` bytes only. The full base index grew from 1,018,907 to 1,036,076 bytes. Payload blocks, filesystem allocation and ledger records are separate.
+
+| 10,000 files on APFS | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|:---|---:|---:|---:|---:|
+| [6745906](https://github.com/nhanlt2007/GhostOS/commit/6745906e6b8398cdf32dbc8774d0cd68c761467f) | 232.940 | 275.310 | 298.852 | 366.510 |
+| Merkle delta | 226.886 | 269.654 | 301.347 | 377.113 |
+
+Snapshot p50 fell 2.60% and p99 fell 2.05%. The new build was faster in 14 of 20 pairs. Rewind p50 rose 0.83% and p99 rose 2.89%. The new build was faster in 9 of 20 pairs. With 20 pairs, p99 is the slowest sample. The 20 ms and 15 ms targets remain open.
+
+[Raw timings and sizes](benchmarks/merkle-10k.json) cover alternating CLI runs including startup. Each incremental snapshot recorded one changed file, and each rewind undid ten edits, ten deletions and ten additions. Independent name and SHA-256 checks passed for all 42 restored trees outside the timers. The first full snapshot and rewind took 763.404 ms and 279.096 ms on the baseline and 830.400 ms and 299.536 ms on this build. These two initial samples are excluded from the percentiles.
+
+The full manifest stores 256 ordered SHA-256 page hashes alongside the canonical tree. The page selector assigns each path to a stable bucket so an insertion does not shift unrelated pages. The writer compares the scanned trees, refreshes the affected pages and computes a new root. A delta records its full base ID, the root and file changes, with explicit tombstones for deletions. On restore, the reader validates the base against its ledger entry, checks the reconstructed root and verifies the separate patch payload. The live tree and stored base are still scanned in full. The resulting I/O cost grows with file count.
+
+To reproduce, build `6745906` as `../ghost-before` and the current release CLI as `./ghost`.
+
+```sh
+python3 benchmarks/run_bench.py --paired-incremental --sizes 10000 --rounds 20 --baseline ../ghost-before --output merkle-10k.json
+```
+
+#### Four abrupt VM shutdowns
+
+Each case used a fresh Linux 6.12.123 ARM64 guest under QEMU 10 with a private 192 MiB ext4 image and 10,000 files. A test-only helper paused the real Rust checkpoint or rewind code at a selected boundary. The host killed the QEMU process with SIGKILL and booted a new guest from the same disk. The recovery guest ran the normal release CLI. All four final file counts and BusyBox SHA-256 checks matched the saved list. Every case finished with a verified ledger and no pending operation.
+
+| Cut immediately after | State at reboot | Verified behavior | CLI rewind ms |
+|:---|:---|:---|---:|
+| Publishing the Merkle delta before recording the step | Checkpoint pending | Recovered the intent exactly once and restored step 2 | 1223.807 |
+| First live rename | Rewind pending | Blocked a new checkpoint and the wrong target, then restored step 2 | 3180.145 |
+| Verifying the live tree before syncing parent directories | Rewind pending | Required an explicit retry and restored step 2 | 3992.239 |
+| Ledger commit before clearing the marker | Rewind pending | Preserved a subsequent edit, then honored an explicit rewind | 1733.069 |
+
+Times are the CLI's rewind measurements in emulation. They exclude boot and independent checks. The guest used the copy fallback on ext4. QEMU used writeback caching. Host memory and the host page cache survived every cut. These tests exercise guest power loss and remount behavior. They cannot establish physical disk durability. [Storage limits](SECURITY.md#interrupted-rewinds)
+
+<details>
+<summary>Reproduce the VM lab on an ARM64 Docker host</summary>
+
+Use a new temporary build directory. The container receives only the script and binaries below. The test container runs without network access or elevated capabilities. Its temporary filesystem holds the raw disks. The host build directory remains available for review afterward. The Alpine package versions may change over time.
+
+```sh
+set -eu
+lab=$(mktemp -d)
+target=aarch64-unknown-linux-musl
+rustup target add "$target"
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+cargo build --release --locked --target "$target" -p ghost-cli --no-default-features
+cp "${CARGO_TARGET_DIR:-target}/$target/release/ghost" "$lab/ghost"
+cargo test --release --locked --target "$target" -p ghost-rewind --lib --no-run --message-format=json > "$lab/build.json"
+child=$(python3 -c 'import json,sys; print(next(x["executable"] for x in map(json.loads,sys.stdin) if x.get("executable")))' < "$lab/build.json")
+cp "$child" "$lab/child"
+cp scripts/check-vm.py "$lab/"
+mkdir "$lab/input"
+mv "$lab/child" "$lab/ghost" "$lab/check-vm.py" "$lab/input/"
+chmod 755 "$lab/input" "$lab/input/child" "$lab/input/ghost"
+chmod 644 "$lab/input/check-vm.py"
+docker build -t ghostos-qemu-lab:local - <<'DOCKER'
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache qemu-system-aarch64 linux-virt busybox-static e2fsprogs cpio zstd python3
+DOCKER
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  --user 65534:65534 --memory=1g --cpus=3 --pids-limit 192 --read-only \
+  --tmpfs /tmp:rw,size=512m -v "$lab/input:/lab:ro" -w /tmp \
+  ghostos-qemu-lab:local python3 -u /lab/check-vm.py 10000
+```
+
+</details>
+
 ### Streaming scans and power-loss simulations
 
 Large scans now hash batches of 64 entries while directory traversal continues. The queue is bounded. The scanner still reads every regular file and checks SHA-256 on the live tree and stored payload. On Unix, GhostOS flushes newly staged files and syncs the affected live parent directories before recording a successful rewind.

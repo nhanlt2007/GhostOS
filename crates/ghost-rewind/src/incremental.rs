@@ -1,9 +1,14 @@
 //! A checkpoint owns either a full tree or a sparse patch against one full tree.
-//! The ordinary complete manifest stays authoritative, including for deletions.
+//! A Merkle delta binds file edits and deletions to a single verified base.
 use super::*;
 
-type VerifiedBase = (u64, PathBuf, Tree);
-const MIN_NODES: usize = 128;
+pub(super) struct VerifiedBase {
+    id: u64,
+    data: PathBuf,
+    pub(super) tree: Tree,
+    index: Option<merkle::Index>,
+}
+pub(super) const MIN_NODES: usize = 128;
 
 pub(super) struct Patch {
     pub dir: PathBuf,
@@ -98,7 +103,13 @@ pub(super) fn subset(tree: &Tree, roots: &BTreeSet<PathBuf>) -> Tree {
     out
 }
 
-fn plan(base: &Tree, tree: &Tree) -> Option<(Tree, BTreeSet<PathBuf>)> {
+pub(super) struct Plan {
+    selected: Tree,
+    files: BTreeSet<PathBuf>,
+    changed: Vec<PathBuf>,
+}
+
+pub(super) fn plan(base: &Tree, tree: &Tree) -> Option<Plan> {
     if tree.len() < MIN_NODES || tree.values().any(|n| matches!(n, Node::Link(_))) {
         return None;
     }
@@ -108,7 +119,11 @@ fn plan(base: &Tree, tree: &Tree) -> Option<(Tree, BTreeSet<PathBuf>)> {
     }
     // Deleted files have no payload. The new manifest omits their paths.
     diff.roots.retain(|p| tree.contains_key(p));
-    Some((subset(tree, &diff.roots), diff.roots))
+    Some(Plan {
+        selected: subset(tree, &diff.roots),
+        files: diff.roots,
+        changed: diff.paths,
+    })
 }
 
 fn reference(dir: &Path, name: &str, id: u64) -> Result<Option<u64>> {
@@ -140,7 +155,7 @@ impl Workspace {
         Ok(owner)
     }
 
-    pub(super) fn full_data(&self, owner: u64, log: &[StepRecord]) -> Result<(u64, PathBuf, Tree)> {
+    pub(super) fn full_data(&self, owner: u64, log: &[StepRecord]) -> Result<VerifiedBase> {
         let dir = self.store.join(owner.to_string());
         let base = reference(&dir, "parent", owner)?.unwrap_or(owner);
         let root = self.store.join(base.to_string());
@@ -156,48 +171,85 @@ impl Workspace {
             .context("missing base record")?;
         let data = root.join("data");
         let tree = scan(&data, false)?;
-        ensure!(
-            revision(&tree)? == event.manifest_sha256,
-            "incremental base SHA-256 mismatch"
-        );
-        Ok((base, data, tree))
+        let index =
+            merkle::checked_base(&root.join("manifest.json"), &tree, &event.manifest_sha256)?;
+        Ok(VerifiedBase {
+            id: base,
+            data,
+            tree,
+            index,
+        })
     }
 
-    pub(super) fn verify_payload(
+    pub(super) fn read_payload(
         &self,
         id: u64,
-        tree: &Tree,
+        bytes: &[u8],
         log: &[StepRecord],
-    ) -> Result<(PathBuf, Option<Patch>)> {
-        self.verify_with_base(id, tree, log, None)
+    ) -> Result<(Tree, PathBuf, Option<Patch>)> {
+        if bytes.starts_with(b"[\"") {
+            let owner = self.owner(id)?;
+            let dir = self.store.join(owner.to_string());
+            let parent = reference(&dir, "parent", owner)?.context("missing delta parent")?;
+            let VerifiedBase {
+                id: base_id,
+                data,
+                tree: base,
+                index,
+            } = self.full_data(owner, log)?;
+            ensure!(base_id == parent, "changed delta parent");
+            let (tree, files) = merkle::apply(bytes, parent, index, base)?;
+            let patch = Patch {
+                dir: dir.join("patch"),
+                files,
+            };
+            let selected = subset(&tree, &patch.files);
+            ensure!(
+                verify_tree(&patch.dir, ScanMode::Stored, &selected)?,
+                "incremental patch SHA-256 mismatch"
+            );
+            return Ok((tree, data, Some(patch)));
+        }
+        let tree: Tree = if bytes.starts_with(b"[{") {
+            let (_, tree): (merkle::Index, Tree) = serde_json::from_slice(bytes)?;
+            ensure!(merkle::full(&tree)? == bytes, "invalid Merkle full index");
+            tree
+        } else {
+            serde_json::from_slice(bytes)?
+        };
+        let (data, patch) = self.verify_with_base(id, &tree, log, None)?;
+        Ok((tree, data, patch))
     }
+
     pub(super) fn verify_with_base(
         &self,
         id: u64,
         tree: &Tree,
         log: &[StepRecord],
-        prefetched: Option<Result<VerifiedBase>>,
+        prefetched: Option<VerifiedBase>,
     ) -> Result<(PathBuf, Option<Patch>)> {
         let owner = self.owner(id)?;
         let dir = self.store.join(owner.to_string());
         let parent = reference(&dir, "parent", owner)?;
-        let cached = prefetched
-            .and_then(Result::ok)
-            .filter(|(id, _, _)| *id == parent.unwrap_or(owner));
+        let cached = prefetched.filter(|b| b.id == parent.unwrap_or(owner));
         if parent.is_none() {
             let data = dir.join("data");
             let actual = match cached {
-                Some((_, _, base)) => base,
+                Some(base) => base.tree,
                 None => scan(&data, false)?,
             };
             ensure!(actual == *tree, "snapshot SHA-256 mismatch");
             return Ok((data, None));
         }
-        let (_, data, base) = match cached {
+        let VerifiedBase {
+            data, tree: base, ..
+        } = match cached {
             Some(base) => base,
             None => self.full_data(owner, log)?,
         };
-        let (selected, files) = plan(&base, tree).context("invalid incremental manifest")?;
+        let Plan {
+            selected, files, ..
+        } = plan(&base, tree).context("invalid incremental manifest")?;
         let patch = Patch {
             dir: dir.join("patch"),
             files,
@@ -208,38 +260,42 @@ impl Workspace {
         );
         Ok((data, Some(patch)))
     }
+}
 
-    pub(super) fn incremental(
-        &self,
-        tree: &Tree,
-        history: &[StepRecord],
+impl Plan {
+    pub(super) fn encode(&self, tree: &Tree, base: &mut VerifiedBase) -> Result<Vec<u8>> {
+        if !self.changed.is_empty() {
+            if let Some(index) = base.index.take() {
+                return merkle::delta(base.id, index, tree, &self.changed);
+            }
+        }
+        // A legacy base continues using complete manifests until the next
+        // new full checkpoint. Its ledger entries stay byte-for-byte intact.
+        if base.index.is_none() {
+            return Ok(serde_json::to_vec(tree)?);
+        }
+        merkle::full(tree)
+    }
+
+    pub(super) fn stage(
+        self,
+        root: &Path,
         temp: &Path,
         dest: &Path,
-        prefetched: Option<Result<VerifiedBase>>,
-        enabled: bool,
-    ) -> Result<Option<(PathBuf, Patch, bool)>> {
-        if !enabled || tree.len() < MIN_NODES {
-            return Ok(None);
-        }
-        let Some(last) = history.iter().rev().find(|r| r.action.is_some()) else {
-            return Ok(None);
-        };
-        let (parent, data, base) = match prefetched {
-            Some(result) => result?,
-            None => self.full_data(self.owner(last.snapshot_id)?, history)?,
-        };
-        let Some((selected, files)) = plan(&base, tree) else {
-            return Ok(None);
-        };
-        let cow = materialize(&self.root, None, &temp.join("patch"), &selected, true)?;
+        base: VerifiedBase,
+    ) -> Result<(PathBuf, Patch, bool)> {
+        let VerifiedBase {
+            id: parent, data, ..
+        } = base;
+        let cow = materialize(root, None, &temp.join("patch"), &self.selected, true)?;
         save_meta(&temp.join("parent"), &serde_json::to_vec(&parent)?)?;
-        Ok(Some((
+        Ok((
             data,
             Patch {
                 dir: dest.join("patch"),
-                files,
+                files: self.files,
             },
             cow,
-        )))
+        ))
     }
 }

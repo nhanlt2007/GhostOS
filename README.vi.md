@@ -55,7 +55,7 @@ Sau lỗi ghi, dùng `ghost status` để xem nhật ký mà không kích hoạt
 
 Nếu rewind bị ngắt, hãy dừng các tiến trình ghi và sao lưu toàn bộ dự án kể cả `.ghostos`. Nếu GhostOS báo còn lần khôi phục dang dở, chỉ chạy lại `ghost rewind STEP` với đúng bước được thông báo sau khi đã kiểm tra bản sao. Lệnh sẽ loại bỏ mọi chỉnh sửa sau bước đó.
 
-Với dự án từ 128 mục trở lên, GhostOS có thể chỉ lưu các tệp mới hoặc đã sửa so với một bản đầy đủ. Mỗi checkpoint vẫn có danh sách tệp và mã SHA-256 riêng. Hãy giữ nguyên cả thư mục `.ghostos`. Phiên bản cũ không đọc được checkpoint tăng dần. [Xem số đo trên 10.000 tệp](RESULTS.md#incremental-checkpoints-on-apfs).
+Với dự án từ 128 mục trở lên, GhostOS có thể chỉ lưu các tệp mới hoặc đã sửa so với một bản đầy đủ. Bản đầy đủ mới chia chỉ mục thành 256 trang Merkle. Bản tăng dần ghi các tệp thay đổi, tệp đã xóa và mã băm gốc mới. GhostOS vẫn đọc lại toàn bộ bản gốc để xác minh SHA-256. Hãy giữ nguyên cả thư mục `.ghostos`. Hãy sao lưu trước khi nâng cấp vì phiên bản cũ không đọc được định dạng Merkle mới. [Xem số đo trên 10.000 tệp và kiểm thử ngắt nguồn máy ảo](RESULTS.md#merkle-checkpoints-and-vm-power-cuts).
 
 Thay đổi xuất hiện rồi biến mất giữa hai lần quét có thể bị bỏ lỡ. Dùng `ghost checkpoint` ngay trước lệnh quan trọng. Dừng các tiến trình đang ghi và xem `ghost diff STEP` trước khi chạy `ghost rewind STEP`.
 

@@ -122,6 +122,12 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore))
             if incremental:
                 rows[-1]["backend"] = "patch" if patch else "full"
+                manifest = (saved / "manifest.json").read_bytes()
+                rows[-1]["manifest_bytes"] = len(manifest)
+                if patch and name == "GhostOS":
+                    version, parent, root_hash, edits = json.loads(manifest)
+                    assert version == "delta-v1" and parent == 1 and len(root_hash) == 64
+                    assert list(edits) == ["src/f0.rs"]
             if structural:
                 rows[-1]["scenario"] = "remove-nested-module" if structural == "nested" else "remove-module"
             print(n,i+1,name,f"{save/1e6:.3f} ms / {restore/1e6:.3f} ms",flush=True)

@@ -1,5 +1,6 @@
 //! Locked, verified checkpoints and workspace recovery.
 mod incremental;
+mod merkle;
 mod recovery;
 use anyhow::{bail, ensure, Context, Result};
 use ghost_core::{directory, internal_file, now, private_dir, Action, StateLedger, StepRecord};
@@ -908,7 +909,7 @@ pub struct Snapshot {
     pub cow: bool,
     /// This guarded checkpoint reuses a byte-identical, freshly verified data tree.
     pub reused: bool,
-    /// SHA-256 of the serialized tree.
+    /// SHA-256 of the serialized full manifest or Merkle delta.
     pub digest: String,
     tree: Tree,
     root: PathBuf,
@@ -1164,8 +1165,7 @@ impl Workspace {
             format!("{:x}", Sha256::digest(&bytes)) == event.manifest_sha256,
             "manifest digest mismatch"
         );
-        let tree: Tree = serde_json::from_slice(&bytes)?;
-        let (data, patch) = self.verify_payload(id, &tree, &log)?;
+        let (tree, data, patch) = self.read_payload(id, &bytes, &log)?;
         Ok(Snapshot {
             id,
             cow: false,
@@ -1203,8 +1203,8 @@ impl Workspace {
             format!("{:x}", Sha256::digest(&bytes)) == event.manifest_sha256,
             "pending manifest corrupted"
         );
-        let tree: Tree = serde_json::from_slice(&bytes)?;
-        self.verify_payload(id, &tree, &history)
+        let (tree, _, _) = self
+            .read_payload(id, &bytes, &history)
             .context("pending backup corrupted")?;
         event.changed_files = changes(&tree, &scan(&self.root, true)?);
         log.append(event)?;
@@ -1243,14 +1243,15 @@ impl Workspace {
         // computed from open files. No watcher hint is used as proof.
         let candidate = history.iter().rev().find(|r| r.action.is_some());
         let prefetch = candidate.filter(|last| {
+            let dir = self.store.join(last.snapshot_id.to_string());
             dedup
                 && prefer_clone
-                && self
-                    .store
-                    .join(last.snapshot_id.to_string())
+                && (dir
                     .join("manifest.json")
                     .symlink_metadata()
                     .is_ok_and(|m| m.len() >= 128 * 1024)
+                    || dir.join("parent").symlink_metadata().is_ok()
+                    || dir.join("base").symlink_metadata().is_ok())
         });
         let (tree, base) = if let Some(tree) = scanned {
             (tree, None)
@@ -1275,7 +1276,24 @@ impl Workspace {
             temp.path(),
             std::os::unix::fs::PermissionsExt::from_mode(0o700),
         )?;
-        let bytes = serde_json::to_vec(&tree)?;
+        let mut base = if dedup && prefer_clone && tree.len() >= incremental::MIN_NODES {
+            match (base, candidate) {
+                (Some(result), _) => Some(result?),
+                (None, Some(last)) => {
+                    Some(self.full_data(self.owner(last.snapshot_id)?, &history)?)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let plan = base
+            .as_ref()
+            .and_then(|b| incremental::plan(&b.tree, &tree));
+        let bytes = match (&plan, &mut base) {
+            (Some(plan), Some(base)) => plan.encode(&tree, base)?,
+            _ => merkle::full(&tree)?,
+        };
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let previous = if dedup {
             history
@@ -1290,14 +1308,8 @@ impl Workspace {
             let owner = self.owner(record.snapshot_id)?;
             save_meta(&temp.path().join("base"), &serde_json::to_vec(&owner)?)?;
             (data, patch, false)
-        } else if let Some((data, patch, cow)) = self.incremental(
-            &tree,
-            &history,
-            temp.path(),
-            &dest,
-            base,
-            dedup && prefer_clone,
-        )? {
+        } else if let (Some(plan), Some(base)) = (plan, base) {
+            let (data, patch, cow) = plan.stage(&self.root, temp.path(), &dest, base)?;
             (data, Some(patch), cow)
         } else {
             let cow = replicate(&self.root, &temp.path().join("data"), &tree, prefer_clone)?;
@@ -1394,8 +1406,8 @@ impl Workspace {
                 format!("{:x}", Sha256::digest(&bytes)) == origin.manifest_sha256,
                 "manifest digest mismatch"
             );
-            let expected: Tree = serde_json::from_slice(&bytes)?;
-            let payload = self.verify_payload(id, &expected, &records)?;
+            let (expected, data, patch) = self.read_payload(id, &bytes, &records)?;
+            let payload = (data, patch);
             let before = live
                 .join()
                 .map_err(|_| anyhow::anyhow!("workspace reader failed"))??;
@@ -1644,6 +1656,9 @@ mod tests {
         fs::write(src.join("new"), "added")?;
         let second = guarded(&w)?;
         assert_eq!(second.patch_files(), Some(2));
+        assert!(second.index_bytes()? < first.index_bytes()? / 10);
+        let encoded = metadata_bytes(&w.store.join("2/manifest.json"))?;
+        assert!(encoded.starts_with(br#"["delta-v1","#));
         assert!(second.source_dir(Path::new("src/sub/1")).is_none());
         assert_eq!(
             second.source_dir(Path::new("src/sub/2")),
