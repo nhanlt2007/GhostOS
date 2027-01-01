@@ -70,6 +70,30 @@ impl Workspace {
         Ok(Some(target))
     }
 
+    #[cfg(unix)]
+    pub(super) fn sync_live_parents(
+        &self,
+        roots: &BTreeSet<PathBuf>,
+        expected: &Tree,
+        retry: bool,
+    ) -> Result<()> {
+        if retry {
+            // The original move set may have been partly persisted. The
+            // marker intentionally contains no paths to trust after restart.
+            for (path, node) in expected.iter().rev() {
+                if matches!(node, Node::Dir(_)) {
+                    ghost_core::sync_directory(&self.root.join(path))?;
+                }
+            }
+            return ghost_core::sync_directory(&self.root);
+        }
+        let parents: BTreeSet<_> = roots.iter().filter_map(|p| p.parent()).collect();
+        for parent in parents.into_iter().rev() {
+            ghost_core::sync_directory(&self.root.join(parent))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn start_rewind(&self, staging: &Path, sequence: u64, target: u64) -> Result<()> {
         let path = staging.join("rewind.json");
         save_meta(&path, &serde_json::to_vec(&(sequence, target))?)?;
@@ -240,6 +264,129 @@ mod tests {
         assert_eq!(w.ledger().read()?.len(), 2);
         assert!(!w.marker().exists());
         assert_eq!(fs::read(root.join("a"))?, b"later");
+        Ok(())
+    }
+    // Simulate writeback loss in a disposable project only. Killing the
+    // child alone would leave all dirty directory entries in the OS cache.
+    #[test]
+    fn power_loss_partial_directory_writeback() -> Result<()> {
+        let (_t, root) = project()?;
+        let total = if std::env::var_os("GHOST_TEST_LARGE").is_some() {
+            10_000
+        } else {
+            600
+        };
+        let src = root.join("src");
+        fs::create_dir(&src)?;
+        for i in 2..total {
+            fs::write(src.join(i.to_string()), format!("source {i}"))?;
+        }
+        Workspace::lock(&root, false)?.begin_guarded(&Action::ReadFile { path: "a".into() })?;
+        drop(Workspace::lock(&root, false)?);
+        fs::write(root.join("a"), "edited")?;
+        fs::remove_file(root.join("b"))?;
+        fs::write(src.join("2"), "changed")?;
+        fs::write(src.join("extra"), "new")?;
+        kill_at(&root, "before-sync")?;
+        let store = root.join(".ghostos/snapshots");
+        let old = fs::read_dir(&store)?
+            .filter_map(Result::ok)
+            .map(|e| e.path().join("old"))
+            .find(|p| p.join("a").is_file())
+            .context("missing pre-rewind files")?;
+        assert_eq!(fs::read(root.join("a"))?, b"original");
+        assert_eq!(fs::read(root.join("b"))?, b"original");
+        // Only src made it to disk. Reconstruct the prior root entries
+        // from the actual displaced inode and missing file.
+        fs::remove_file(root.join("a"))?;
+        fs::rename(old.join("a"), root.join("a"))?;
+        fs::remove_file(root.join("b"))?;
+        assert_eq!(fs::read(src.join("2"))?, b"source 2");
+        assert!(!src.join("extra").exists());
+        assert_eq!(Workspace::pending_operation(&root, 1)?, Some("rewind"));
+        assert!(Workspace::lock(&root, false).is_err());
+        let w = Workspace::lock(&root, true)?;
+        assert_eq!(w.ledger().read()?.len(), 1);
+        assert!(w.rewind_to(2).is_err());
+        assert_eq!(fs::read(root.join("a"))?, b"edited");
+        let start = Instant::now();
+        let record = w.rewind_to(1)?;
+        eprintln!(
+            "power recovery {total} files {:.3} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        assert_eq!(
+            record.changed_files,
+            [PathBuf::from("a"), PathBuf::from("b")]
+        );
+        assert_eq!(fs::read(root.join("a"))?, b"original");
+        assert_eq!(fs::read(root.join("b"))?, b"original");
+        assert_eq!(fs::read_dir(&src)?.count(), total - 2);
+        for i in 2..total {
+            assert_eq!(
+                fs::read(src.join(i.to_string()))?,
+                format!("source {i}").as_bytes()
+            );
+        }
+        assert_eq!(fs::read(old.join("src/2"))?, b"changed");
+        assert_eq!(fs::read(old.join("src/extra"))?, b"new");
+        drop(w);
+        let w = Workspace::lock(&root, false)?;
+        assert_eq!(w.ledger().read()?.len(), 2);
+        assert!(!w.marker().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn power_loss_torn_incremental_payload_blocks_publication() -> Result<()> {
+        let (_t, root) = project()?;
+        for i in 0..140 {
+            fs::write(root.join(i.to_string()), "unchanged")?;
+        }
+        Workspace::lock(&root, false)?.begin_guarded(&Action::ReadFile { path: "a".into() })?;
+        drop(Workspace::lock(&root, false)?);
+        fs::write(root.join("a"), "new version")?;
+        let ledger = root.join(".ghostos/ledger.jsonl");
+        let committed = fs::read(&ledger)?;
+        kill_at(&root, "published")?;
+        let patch = root.join(".ghostos/snapshots/2/patch/a");
+        assert_eq!(fs::read(&patch)?, b"new version");
+        File::options().write(true).open(&patch)?.set_len(3)?;
+        for retry in [false, true] {
+            let err = Workspace::lock(&root, retry)
+                .err()
+                .context("torn patch accepted")?;
+            assert!(
+                err.to_string().contains("pending backup corrupted"),
+                "{err:#}"
+            );
+            assert_eq!(fs::read(&ledger)?, committed);
+            assert_eq!(fs::read(root.join("a"))?, b"new version");
+        }
+        assert_eq!(Workspace::pending_operation(&root, 1)?, Some("checkpoint"));
+        Ok(())
+    }
+
+    #[test]
+    fn power_loss_torn_ledger_keeps_marker_and_later_edits() -> Result<()> {
+        let (_t, root) = project()?;
+        Workspace::lock(&root, false)?.begin_guarded(&Action::ReadFile { path: "a".into() })?;
+        fs::write(root.join("a"), "edited")?;
+        kill_at(&root, "committed")?;
+        let ledger = root.join(".ghostos/ledger.jsonl");
+        let len = ledger.metadata()?.len();
+        File::options()
+            .write(true)
+            .open(&ledger)?
+            .set_len(len - 12)?;
+        let damaged = fs::read(&ledger)?;
+        fs::write(root.join("a"), "later")?;
+        for retry in [false, true] {
+            assert!(Workspace::lock(&root, retry).is_err());
+            assert_eq!(fs::read(&ledger)?, damaged);
+            assert_eq!(fs::read(root.join("a"))?, b"later");
+            assert!(root.join(".ghostos/rewind.pending").is_file());
+        }
         Ok(())
     }
 }

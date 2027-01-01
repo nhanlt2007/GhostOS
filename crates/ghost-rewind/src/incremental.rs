@@ -58,7 +58,7 @@ pub(super) fn materialize(
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if prefer_clone && !tree.is_empty() && clone_tree(base, dst, tree, patch).is_ok() {
         ensure!(
-            scan(dst, false)? == *tree,
+            verify_tree(dst, ScanMode::Staged, tree)?,
             "patch clone verification failed"
         );
         return Ok(true);
@@ -68,7 +68,10 @@ pub(super) fn materialize(
         fs::create_dir(dst)?;
     }
     copy_files(base, patch, dst, tree)?;
-    ensure!(scan(dst, false)? == *tree, "patch copy verification failed");
+    ensure!(
+        verify_tree(dst, ScanMode::Staged, tree)?,
+        "patch copy verification failed"
+    );
     Ok(false)
 }
 

@@ -4,6 +4,32 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Streaming scans and power-loss simulations
+
+Large scans now hash batches of 64 entries while directory traversal continues. The queue is bounded. The scanner still reads every regular file and checks SHA-256 on the live tree and stored payload. On Unix, GhostOS flushes newly staged files and syncs the affected live parent directories before recording a successful rewind.
+
+| 10,000 files on APFS | Snapshot p50 ms | p99 ms | Rewind p50 ms | p99 ms |
+|:---|---:|---:|---:|---:|
+| [8f456b3](https://github.com/nhanlt2007/GhostOS/commit/8f456b3258b75e2e9b591deac756381ce9203cde) | 235.335 | 252.246 | 311.113 | 340.792 |
+| Streaming scans with Unix flushes | 220.643 | 237.487 | 299.913 | 322.634 |
+
+Snapshot p50 fell 6.24% and p99 fell 5.85%. The new build was faster in 16 of 20 pairs. Rewind p50 fell 3.60% and p99 fell 5.33%. The new build was faster in 18 of 20 pairs. With 20 pairs, nearest-rank p99 is the slowest sample. The 20 ms snapshot and 15 ms rewind targets remain open.
+
+[Raw timings in nanoseconds](benchmarks/power-10k.json) include CLI startup. The two release binaries alternated order. Each timed incremental checkpoint saved a one-file patch. Each rewind restored ten edits, ten deletions and ten additions. Independent path and content checks passed for all 42 trees outside the timers. The first full snapshot and rewind are excluded from the percentiles. They took 785.736 ms and 283.294 ms on the baseline and 885.981 ms and 289.915 ms on the new build. One initial pair cannot establish a trend.
+
+#### Recovery under simulated write loss
+
+Each test kills a child at a known boundary and alters the disposable on-disk state before reopening the workspace. The large test discarded the root directory updates but retained the changes under `src`. GhostOS blocked normal work and rejected a different recovery target. An explicit retry took **242.360 ms** for 10,000 files in one release run, measured inside the recovery API after acquiring the lock. The test checked every file against its expected bytes and confirmed a single rewind record on reopening.
+
+Two separate tests truncated a published incremental patch and a committed ledger record. Both blocked further writes and preserved live edits. These are application-level fault simulations. They do not test an actual power cut or guarantee device durability. See [recovery limits](SECURITY.md#interrupted-rewinds).
+
+Build the baseline at `8f456b3` as `../ghost-before` and the current release binary as `./ghost`, then run
+
+```sh
+GHOST_TEST_LARGE=1 cargo test --locked --release -p ghost-rewind power_loss -- --nocapture
+python3 benchmarks/run_bench.py --paired-incremental --sizes 10000 --rounds 20 --baseline ../ghost-before --output power-10k.json
+```
+
 ### Ledger write failures and recovery
 
 The new writer stages a complete JSONL generation, syncs it and replaces the committed history. The test suite injects storage and I/O errors at four write boundaries, kills a subprocess during a partial write, checks that a reader sees the previous history and races eight writers for the same step. Exactly one publisher commits that sequence. Existing damaged or truncated histories are rejected without automatic edits.

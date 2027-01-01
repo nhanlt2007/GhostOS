@@ -202,57 +202,77 @@ fn open_relative(dir: &File, path: &Path) -> Result<(File, fs::Metadata)> {
 }
 // Shared traversal keeps the same path, mount, node and secret exclusions for
 // polling and content verification. A regular entry has no trusted node yet.
-fn walk(
-    root: &Path,
+type ScanEntry = (PathBuf, Option<Node>);
+
+struct Walker<F> {
+    stack: Vec<PathBuf>,
+    count: usize,
+    names: usize,
     workspace: bool,
-    #[cfg(unix)] dev: u64,
-) -> Result<Vec<(PathBuf, Option<Node>)>> {
-    let mut stack = entries(root, workspace)?;
-    let mut nodes = Vec::new();
-    let mut names = 0;
-    while let Some((rel, regular)) = stack.pop() {
+    emit: F,
+}
+impl<F: FnMut(ScanEntry) -> Result<()>> Walker<F> {
+    fn visit(&mut self, rel: PathBuf, regular: bool) -> Result<()> {
+        self.count += 1;
+        ensure!(self.count <= MAX_NODES, "too many entries");
         ensure!(rel.to_str().is_some(), "non-UTF8 path");
-        if workspace {
+        self.names += rel.as_os_str().len();
+        ensure!(self.names <= MAX_INDEX / 2, "path budget exceeded");
+        if self.workspace {
             ensure!(
-                // Every ancestor already passed this check when we entered it.
                 !ghost_core::reserved(Path::new(rel.file_name().context("missing entry name")?)),
                 "restricted entry found. Choose a clean project workspace"
             );
         }
-        // Directory entries are hints only. Validate regular files on the
-        // same no-follow handles used to stream their contents below.
-        let node = if regular {
-            None
+        if regular {
+            (self.emit)((rel, None))?;
         } else {
-            let p = root.join(&rel);
-            let m = p.symlink_metadata()?;
-            #[cfg(unix)]
-            ensure!(m.dev() == dev, "nested mount refused");
-            #[cfg(windows)]
-            ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
-            if m.is_symlink() {
-                let link = fs::read_link(&p)?;
-                names += link.as_os_str().len();
-                Some(Node::Link(link))
-            } else if m.is_dir() {
-                for child in fs::read_dir(&p)? {
-                    ensure!(
-                        nodes.len() + stack.len() + 1 < MAX_NODES,
-                        "too many entries"
-                    );
-                    let child = child?;
-                    stack.push((rel.join(child.file_name()), child.file_type()?.is_file()));
-                }
-                Some(Node::Dir(mode(&m)))
-            } else {
-                bail!("unsupported or changed entry: {}", p.display())
-            }
-        };
-        names += rel.as_os_str().len();
-        ensure!(names <= MAX_INDEX / 2, "path budget exceeded");
-        nodes.push((rel, node));
+            self.stack.push(rel);
+        }
+        Ok(())
     }
-    Ok(nodes)
+}
+
+fn walk(
+    root: &Path,
+    workspace: bool,
+    #[cfg(unix)] dev: u64,
+    emit: impl FnMut(ScanEntry) -> Result<()>,
+) -> Result<()> {
+    let mut walker = Walker {
+        stack: Vec::new(),
+        count: 0,
+        names: 0,
+        workspace,
+        emit,
+    };
+    for (rel, regular) in entries(root, workspace)? {
+        walker.visit(rel, regular)?;
+    }
+    while let Some(rel) = walker.stack.pop() {
+        let p = root.join(&rel);
+        let m = p.symlink_metadata()?;
+        #[cfg(unix)]
+        ensure!(m.dev() == dev, "nested mount refused");
+        #[cfg(windows)]
+        ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
+        let node = if m.is_symlink() {
+            let link = fs::read_link(&p)?;
+            walker.names += link.as_os_str().len();
+            ensure!(walker.names <= MAX_INDEX / 2, "path budget exceeded");
+            Node::Link(link)
+        } else if m.is_dir() {
+            for child in fs::read_dir(&p)? {
+                let child = child?;
+                walker.visit(rel.join(child.file_name()), child.file_type()?.is_file())?;
+            }
+            Node::Dir(mode(&m))
+        } else {
+            bail!("unsupported or changed entry: {}", p.display())
+        };
+        (walker.emit)((rel, Some(node)))?;
+    }
+    Ok(())
 }
 
 #[derive(PartialEq, Eq)]
@@ -271,11 +291,16 @@ impl Workspace {
         directory(&self.root, false)?;
         #[cfg(unix)]
         let dev = self.root.metadata()?.dev();
-        let entries = walk(
+        let mut entries = Vec::new();
+        walk(
             &self.root,
             true,
             #[cfg(unix)]
             dev,
+            |entry| {
+                entries.push(entry);
+                Ok(())
+            },
         )?;
         let mut hints = Vec::with_capacity(entries.len());
         for (path, node) in entries {
@@ -295,7 +320,102 @@ impl Workspace {
         Ok(WatchStamp(hints.into_iter().collect()))
     }
 }
-fn scan_nodes(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, Option<Node>)>> {
+fn scan_batches(
+    root: &Path,
+    workspace: bool,
+    #[cfg(unix)] dev: u64,
+    hash: impl Fn(&mut ScanEntry) -> Result<()> + Sync,
+) -> Result<Vec<ScanEntry>> {
+    std::thread::scope(|scope| -> Result<_> {
+        // Start hashing as the directory iterator yields files. A bounded
+        // queue limits in-flight work. Small trees avoid the pool entirely.
+        const BATCH: usize = 64;
+        let workers = if cfg!(target_os = "macos") {
+            16
+        } else {
+            WORKERS
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<ScanEntry>>(workers * 2);
+        // Transfer the last receiver to the workers at startup. If every
+        // worker fails, a blocked sender must wake up and abort the scan.
+        let mut receiver = Some(std::sync::Arc::new(std::sync::Mutex::new(rx)));
+        let mut handles = Vec::new();
+        let mut batch = Vec::new();
+        let dispatch = |batch: Vec<ScanEntry>| -> Result<()> {
+            tx.send(batch)
+                .map_err(|_| anyhow::anyhow!("scan workers stopped"))
+        };
+        let result = walk(
+            root,
+            workspace,
+            #[cfg(unix)]
+            dev,
+            |entry| {
+                batch.push(entry);
+                if handles.is_empty() && batch.len() == 512 {
+                    let rx = receiver.take().context("scan already started")?;
+                    for _ in 0..workers {
+                        let rx = rx.clone();
+                        let hash = &hash;
+                        handles.push(scope.spawn(move || -> Result<Vec<ScanEntry>> {
+                            let mut output = Vec::new();
+                            loop {
+                                let received = rx
+                                    .lock()
+                                    .map_err(|_| anyhow::anyhow!("scan queue failed"))?
+                                    .recv();
+                                let Ok(mut files) = received else { break };
+                                files.iter_mut().try_for_each(hash)?;
+                                output.append(&mut files);
+                            }
+                            Ok(output)
+                        }));
+                    }
+                    while !batch.is_empty() {
+                        dispatch(batch.split_off(batch.len() - BATCH))?;
+                    }
+                } else if !handles.is_empty() && batch.len() == BATCH {
+                    dispatch(std::mem::take(&mut batch))?;
+                }
+                Ok(())
+            },
+        );
+        drop(tx);
+        if handles.is_empty() {
+            result?;
+            parallel(&mut batch, &hash)?;
+            return Ok(batch);
+        }
+        let tail = if result.is_ok() {
+            batch.iter_mut().try_for_each(&hash)
+        } else {
+            Ok(())
+        };
+        let mut nodes = batch;
+        // Prefer the underlying I/O error to a disconnected queue.
+        for handle in handles {
+            nodes.append(
+                &mut handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("scan worker failed"))??,
+            );
+        }
+        result?;
+        tail?;
+        Ok(nodes)
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Workspace,
+    Stored,
+    Staged,
+}
+
+fn scan_nodes(root: &Path, kind: ScanMode) -> Result<Vec<ScanEntry>> {
+    let workspace = kind == ScanMode::Workspace;
+    let staging = kind == ScanMode::Staged;
     directory(root, false)?;
     #[cfg(target_os = "macos")]
     let dir = pin_dir(root)?;
@@ -305,14 +425,8 @@ fn scan_nodes(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, Option<Node>
     let dev = identity.dev();
     #[cfg(all(unix, not(target_os = "macos")))]
     let dev = root.metadata()?.dev();
-    let mut nodes = walk(
-        root,
-        workspace,
-        #[cfg(unix)]
-        dev,
-    )?;
     let total = AtomicU64::new(0);
-    parallel(&mut nodes, |(p, n)| {
+    let hash = |(p, n): &mut ScanEntry| -> Result<()> {
         if n.is_none() {
             #[cfg(target_os = "macos")]
             let (file, meta) = open_relative(&dir, p)?;
@@ -326,10 +440,20 @@ fn scan_nodes(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, Option<Node>
                     && total.fetch_add(size, AtomicOrdering::Relaxed) <= MAX_BYTES - size,
                 "snapshot limit is 2 GiB"
             );
+            if staging {
+                sync_staged(&file)?;
+            }
             *n = Some(Node::File(stream_digest(file, size)?, mode(&meta), size));
         }
         Ok(())
-    })?;
+    };
+    let nodes = scan_batches(
+        root,
+        workspace,
+        #[cfg(unix)]
+        dev,
+        hash,
+    )?;
     // A pinned descriptor stays readable after a rename. Reject a replaced
     // root instead of reporting the old directory as the current workspace.
     #[cfg(target_os = "macos")]
@@ -343,25 +467,51 @@ fn scan_nodes(root: &Path, workspace: bool) -> Result<Vec<(PathBuf, Option<Node>
     Ok(nodes)
 }
 
-fn verify_tree(root: &Path, workspace: bool, expected: &Tree) -> Result<bool> {
-    let mut nodes = scan_nodes(root, workspace)?;
+// Flush only newly materialized copies, on the same no-follow handle
+// used for hashing. Never request a writeback of a user's source file.
+fn sync_staged(_file: &File) -> Result<()> {
+    #[cfg(unix)]
+    rustix::fs::fsync(_file)?;
+    Ok(())
+}
+
+fn verify_tree(root: &Path, kind: ScanMode, expected: &Tree) -> Result<bool> {
+    let mut nodes = scan_nodes(root, kind)?;
     if nodes.len() != expected.len() {
         return Ok(false);
     }
     // Match the canonical manifest ordering without building a second tree
     // of owned paths and strings for a pass that only needs equality.
     nodes.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    Ok(nodes
+    let matches = nodes
         .iter()
         .zip(expected)
-        .all(|((path, node), (key, value))| path == key && node.as_ref() == Some(value)))
+        .all(|((path, node), (key, value))| path == key && node.as_ref() == Some(value));
+    #[cfg(unix)]
+    if matches && kind == ScanMode::Staged {
+        // Reverse manifest order puts children before their parents.
+        for (path, node) in expected.iter().rev() {
+            if matches!(node, Node::Dir(_)) {
+                ghost_core::sync_directory(&root.join(path))?;
+            }
+        }
+        ghost_core::sync_directory(root)?;
+    }
+    Ok(matches)
 }
 
 fn scan(root: &Path, workspace: bool) -> Result<Tree> {
-    scan_nodes(root, workspace)?
-        .into_iter()
-        .map(|(path, node)| Ok((path, node.context("incomplete scan")?)))
-        .collect()
+    scan_nodes(
+        root,
+        if workspace {
+            ScanMode::Workspace
+        } else {
+            ScanMode::Stored
+        },
+    )?
+    .into_iter()
+    .map(|(path, node)| Ok((path, node.context("incomplete scan")?)))
+    .collect()
 }
 // The two manifests already have a stable path order. Walk both once instead
 // of allocating another full path set and repeatedly looking up each key.
@@ -586,7 +736,10 @@ fn replicate(src: &Path, dst: &Path, tree: &Tree, prefer_clone: bool) -> Result<
             .collect();
         cp(&paths, dst, false)?;
     }
-    ensure!(verify_tree(dst, false, tree)?, "copy verification failed");
+    ensure!(
+        verify_tree(dst, ScanMode::Staged, tree)?,
+        "copy verification failed"
+    );
     Ok(cow)
 }
 // Stage the minimal disjoint subtrees. Group siblings so the copy fallback
@@ -737,7 +890,12 @@ fn stage_files(
     let mut files: Vec<_> = changed.iter().collect();
     parallel(&mut files, |p| {
         if let Some(Node::File(hash, _, _)) = expected.get(*p) {
-            ensure!(sha256(&staged.join(*p))? == *hash, "staged digest mismatch");
+            let (file, meta) = open_regular(&staged.join(*p))?;
+            sync_staged(&file)?;
+            ensure!(
+                stream_digest(file, meta.len())? == *hash,
+                "staged digest mismatch"
+            );
         }
         Ok(())
     })
@@ -760,7 +918,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Verify that no files, links or directories have drifted since capture.
     pub fn current(&self) -> Result<bool> {
-        verify_tree(&self.root, true, &self.tree)
+        verify_tree(&self.root, ScanMode::Workspace, &self.tree)
     }
     /// Produce an independent test tree without following symlinks into the host.
     pub fn fork(&self, destination: &Path) -> Result<bool> {
@@ -919,7 +1077,14 @@ impl Workspace {
         }
         private_dir(&meta, true)?;
         let store = meta.join("snapshots");
+        #[cfg(unix)]
+        let initializing = !store.try_exists()?;
         private_dir(&store, true)?;
+        #[cfg(unix)]
+        if initializing {
+            ghost_core::sync_directory(&meta)?;
+            ghost_core::sync_directory(&root)?;
+        }
         let interrupt = internal_file(&meta.join("interrupt.lock"), true)?;
         let lease = internal_file(&meta.join("workspace.lock"), true)?;
         if rewinding {
@@ -1330,7 +1495,7 @@ impl Workspace {
                 }
             }
             ensure!(
-                verify_tree(&self.root, true, &expected)?,
+                verify_tree(&self.root, ScanMode::Workspace, &expected)?,
                 "restored SHA-256 mismatch"
             );
             Ok(())
@@ -1351,11 +1516,20 @@ impl Workspace {
                 }
             }
             if pending.is_none() {
+                #[cfg(unix)]
+                self.sync_live_parents(&roots, &before, false)?;
                 self.clear_marker()?;
             }
             fs::remove_dir_all(&transaction)?;
             return Err(err);
         }
+        // Keep the marker and the displaced files on a flush error. A
+        // retry can have an empty delta if every rename was already visible.
+        #[cfg(test)]
+        recovery::pause_for_kill("before-sync");
+        #[cfg(unix)]
+        self.sync_live_parents(&roots, &expected, pending.is_some())
+            .context("restored directory sync failed, rewind still pending")?;
         let event = StepRecord {
             step_id: records.len() as u64 + 1,
             timestamp: now()?,
@@ -1748,6 +1922,39 @@ mod tests {
         assert_eq!(changes(&before, &after), vec![PathBuf::from("31")]);
         Ok(())
     }
+    #[test]
+    fn streaming_scan_covers_batch_edges_and_aborts_on_worker_error() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let root = tmp.path().canonicalize()?;
+        let mut expected = Tree::new();
+        for i in 1..=2305 {
+            let name = PathBuf::from(format!("file-{i}"));
+            let data = i.to_string();
+            fs::write(root.join(&name), &data)?;
+            let m = root.join(&name).metadata()?;
+            expected.insert(
+                name,
+                Node::File(
+                    format!("{:x}", Sha256::digest(data.as_bytes())),
+                    mode(&m),
+                    m.len(),
+                ),
+            );
+            if [511, 512, 513, 2305].contains(&i) {
+                assert!(verify_tree(&root, ScanMode::Workspace, &expected)?);
+            }
+        }
+        let failed = scan_batches(
+            &root,
+            true,
+            #[cfg(unix)]
+            root.metadata()?.dev(),
+            |_| bail!("read error"),
+        );
+        assert!(failed.is_err());
+        Ok(())
+    }
+
     #[test]
     fn mismatched_stream_length_is_rejected() -> Result<()> {
         let tmp = tempfile::NamedTempFile::new()?;

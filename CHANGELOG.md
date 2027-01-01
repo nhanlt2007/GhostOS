@@ -2,6 +2,8 @@
 
 ## 1.0.0 · Unreleased
 
+- Overlapped directory enumeration with bounded SHA-256 workers on large trees. Added Unix writeback checks for staged files and restored directories, plus power-loss simulations for partial moves and torn data.
+
 - Restored nested directories independently from unchanged siblings. Added paired APFS benchmarks for large workspaces and nested module deletion.
 - Added guarded Windows file operations, reviewed plans, a restricted ConPTY command runner and native NTFS tests. Windows race execution remains disabled.
 

@@ -56,7 +56,9 @@ Include the exact tag or commit so the maintainer can reproduce the issue on the
 
 Writers serialize on the private `.ghostos/ledger.lock` file. GhostOS validates the entire JSONL history and its SHA-256 chain, writes the exact previous bytes plus one record to a private file in the same directory, syncs it and replaces `ledger.jsonl`. Readers see one complete generation. A failed staging write leaves the published ledger unchanged. A forced exit can leave unpublished `.ledger-*` files containing private history. They are never replayed. Keep the store private and allow room for a second ledger of up to 32 MiB during publication.
 
-On Unix the checkpoint, marker and ledger publication paths also request directory sync. A sync failure after replacement can leave the new generation visible. Inspect `ghost status` and `ghost log` before retrying. Windows uses a synced file and same-directory replacement without a directory sync. Never run concurrent writers from different GhostOS versions in one workspace.
+On Unix, GhostOS calls `fsync` on newly staged regular files using the same handles used for SHA-256 verification. It syncs the staged checkpoint directories from children to parents before publication. After a rewind it verifies the complete live tree, then syncs the affected live parent directories before appending the ledger record. An explicit recovery retry syncs every restored directory because the original move set may have changed. If this flush fails, the marker and displaced files remain for inspection.
+
+The Unix checkpoint, marker and ledger publication paths also request directory sync. A sync failure after replacement can leave the new generation visible. Inspect `ghost status` and `ghost log` before retrying. Windows uses a synced file and same-directory replacement without a directory sync. Never run concurrent writers from different GhostOS versions in one workspace.
 
 `ghost status` checks the committed ledger and reports a pending checkpoint or rewind marker without acquiring a workspace lease. This is a point-in-time observation. The operation may still be running. A valid ledger does not establish that all payloads or live files are intact. An incomplete or corrupted existing JSONL record blocks publication. GhostOS never truncates it to make a check pass.
 
@@ -66,7 +68,9 @@ Before making a live move, GhostOS publishes a private `.ghostos/rewind.pending`
 
 Stop writers and copy the entire project and history to a safe location first. Check the preserved live files and the abandoned staging directories under `.ghostos/snapshots`, including `old` and `new`. Only an explicit CLI `ghost rewind STEP` for the recorded target retries an unfinished restore. It rechecks the saved payload and reconstructs the target from the current tree. Abandoned staging data is retained for manual recovery and consumes space. Never remove the marker merely to bypass this check.
 
-The subprocess tests cover termination after checkpoint publication, after the first of several moves and after the ledger commit. This is process interruption coverage. Power loss, torn ledger writes, corrupt metadata, concurrent external writes and device faults can still require independent backups or manual recovery.
+The [fault tests](crates/ghost-rewind/src/recovery.rs) kill a subprocess at specific boundaries and simulate selected disk states after a power cut. They cover partial directory writeback, a truncated pending patch and a torn committed ledger. Truncated data can require manual recovery. The tests do not reproduce a controller cache, filesystem journal or physical device failure.
+
+The moves and ledger publication span separate transactions. Directory sync does not guarantee the survival of every displaced file or every byte on every storage device. Keep independent backups. Stop writers before checkpointing or restoring.
 
 ## Windows
 
