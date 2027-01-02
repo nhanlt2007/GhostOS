@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct VerifiedBase {
     id: u64,
-    data: PathBuf,
+    pub(super) data: Payload,
     pub(super) tree: Tree,
     index: Option<merkle::Index>,
 }
@@ -169,8 +169,29 @@ impl Workspace {
             .iter()
             .find(|r| r.step_id == base && r.action.is_some() && r.snapshot_id == base)
             .context("missing base record")?;
-        let data = root.join("data");
-        let tree = scan(&data, false)?;
+        if Payload::is_packed(&root)? {
+            let bytes = metadata_bytes(&root.join("manifest.json"))?;
+            ensure!(
+                hex_digest(Sha256::digest(&bytes).into())? == event.manifest_sha256,
+                "base manifest corrupted"
+            );
+            let (index, tree) = if bytes.starts_with(b"[{") {
+                let (header, tree): (merkle::Index, Tree) = serde_json::from_slice(&bytes)?;
+                (Some(header), tree)
+            } else {
+                (None, serde_json::from_slice(&bytes)?)
+            };
+            ensure!(merkle::full(&tree)? == bytes, "invalid packed manifest");
+            let data = Payload::packed(&root, &tree)?;
+            return Ok(VerifiedBase {
+                id: base,
+                data,
+                tree,
+                index,
+            });
+        }
+        let data = Payload::directory(root.join("data"));
+        let tree = scan(&data.dir, false)?;
         let index =
             merkle::checked_base(&root.join("manifest.json"), &tree, &event.manifest_sha256)?;
         Ok(VerifiedBase {
@@ -186,7 +207,7 @@ impl Workspace {
         id: u64,
         bytes: &[u8],
         log: &[StepRecord],
-    ) -> Result<(Tree, PathBuf, Option<Patch>)> {
+    ) -> Result<(Tree, Payload, Option<Patch>)> {
         if bytes.starts_with(b"[\"") {
             let owner = self.owner(id)?;
             let dir = self.store.join(owner.to_string());
@@ -227,18 +248,24 @@ impl Workspace {
         tree: &Tree,
         log: &[StepRecord],
         prefetched: Option<VerifiedBase>,
-    ) -> Result<(PathBuf, Option<Patch>)> {
+    ) -> Result<(Payload, Option<Patch>)> {
         let owner = self.owner(id)?;
         let dir = self.store.join(owner.to_string());
         let parent = reference(&dir, "parent", owner)?;
         let cached = prefetched.filter(|b| b.id == parent.unwrap_or(owner));
         if parent.is_none() {
-            let data = dir.join("data");
-            let actual = match cached {
-                Some(base) => base.tree,
-                None => scan(&data, false)?,
-            };
-            ensure!(actual == *tree, "snapshot SHA-256 mismatch");
+            if let Some(base) = cached {
+                ensure!(base.tree == *tree, "snapshot SHA-256 mismatch");
+                return Ok((base.data, None));
+            }
+            if Payload::is_packed(&dir)? {
+                return Ok((Payload::packed(&dir, tree)?, None));
+            }
+            let data = Payload::directory(dir.join("data"));
+            ensure!(
+                verify_tree(&data.dir, ScanMode::Stored, tree)?,
+                "snapshot SHA-256 mismatch"
+            );
             return Ok((data, None));
         }
         let VerifiedBase {
@@ -283,7 +310,7 @@ impl Plan {
         temp: &Path,
         dest: &Path,
         base: VerifiedBase,
-    ) -> Result<(PathBuf, Patch, bool)> {
+    ) -> Result<(Payload, Patch, bool)> {
         let VerifiedBase {
             id: parent, data, ..
         } = base;

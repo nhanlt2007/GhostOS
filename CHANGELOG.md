@@ -2,6 +2,8 @@
 
 ## 1.0.0 · Unreleased
 
+- Added an optional Unix base format for many small files. Run `ghost checkpoint --pack-base` once, then use regular checkpoints. Back up first. Earlier versions and Windows cannot restore steps that depend on a packed base.
+
 - Enabled runtime SHA-256 acceleration on Apple Silicon and bounded scan concurrency by CPU count. Rewinds that already match a verified checkpoint can skip staging. Pending recovery still runs the full transaction.
 
 - Added compact Merkle manifests for sparse checkpoints and an isolated QEMU power-cut test. Readers still accept prior JSON tree manifests. Older readers cannot restore the new format. Keep a separate backup when upgrading.

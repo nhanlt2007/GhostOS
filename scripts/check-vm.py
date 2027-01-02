@@ -35,7 +35,11 @@ if [ "$op" = cut ]; then
         echo "item $i" > "src/$i"
         i=$((i+1))
     done
-    ghost checkpoint
+    if [ "$4" = packed ]; then
+        ghost checkpoint --pack-base
+    else
+        ghost checkpoint
+    fi
     echo revised > src/0
     sha256sum src/* > /disk/expected
     if [ "$point" != published ]; then
@@ -57,6 +61,11 @@ if [ "$op" = cut ]; then
 fi
 status=$(ghost status)
 echo "$status"
+if [ "$4" = packed ]; then
+    test -f .ghostos/snapshots/1/data.pack
+else
+    test -d .ghostos/snapshots/1/data
+fi
 test -f .ghostos/snapshots/2/parent
 grep -q delta-v1 .ghostos/snapshots/2/manifest.json
 case "$point" in
@@ -113,14 +122,14 @@ def build():
         find . | cpio -o -H newc > ../initramfs
     """], cwd=root, check=True)
 
-def boot(op, point, count):
+def boot(op, point, count, storage):
     start = time.monotonic_ns()
     args = ["qemu-system-aarch64","-machine","virt,accel=tcg","-cpu","max",
             "-smp","2","-m","384","-nographic","-nodefaults","-no-reboot",
             "-serial","stdio","-nic","none","-kernel","Image","-initrd","initramfs",
             "-drive","if=none,id=d,file=disk.raw,format=raw,cache=writeback",
             "-device","virtio-blk-device,drive=d",
-            "-append",f"console=ttyAMA0 quiet panic=1 rdinit=/init -- {op} {point} {count}"]
+            "-append",f"console=ttyAMA0 quiet panic=1 rdinit=/init -- {op} {point} {count} {storage}"]
     marker = ("CUT-READY " if op == "cut" else "RECOVERED ") + point
     with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           stdin=subprocess.DEVNULL, text=True) as vm:
@@ -149,6 +158,9 @@ def timeout(*_):
 if __name__ == "__main__":
     signal.signal(signal.SIGALRM, timeout)
     count = int(sys.argv[1]) if len(sys.argv)>1 else 10000
+    storage = sys.argv[2] if len(sys.argv)>2 else "tree"
+    if storage not in ("packed", "tree"):
+        raise ValueError("use packed or tree")
     if not 128 <= count <= 10000:
         raise ValueError("use 128 to 10000 files")
     with tempfile.TemporaryDirectory() as tmp:
@@ -156,6 +168,6 @@ if __name__ == "__main__":
         build()
         for point in ("published", "first-move", "before-sync", "committed"):
             subprocess.run(["mkfs.ext4","-F","-q","disk.raw","192M"],check=True)
-            boot("cut",point,count)
-            boot("recover",point,count)
+            boot("cut",point,count,storage)
+            boot("recover",point,count,storage)
             Path("disk.raw").unlink()

@@ -533,3 +533,24 @@ fn file_limit_on_unchanged_rewind_keeps_history_without_pending_moves() -> Resul
     assert_eq!(ok(root, &["log"])?.matches("rewound").count(), 1);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn packed_cli_preview_reuse_and_rewind() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let path = root.join("file");
+    fs::write(&path, "before packed\n")?;
+    let result = ok(root, &["checkpoint", "--pack-base"])?;
+    assert!(result.contains("packed_base=true") && result.contains("cow=false"));
+    assert!(ok(root, &["checkpoint"])?.contains("reuse=true"));
+    fs::write(&path, "after packed\n")?;
+    let diff = ok(root, &["diff", "2"])?;
+    assert!(
+        diff.contains("-before packed") && diff.contains("+after packed"),
+        "{diff}"
+    );
+    ok(root, &["rewind", "2"])?;
+    assert_eq!(fs::read(&path)?, b"before packed\n");
+    Ok(())
+}

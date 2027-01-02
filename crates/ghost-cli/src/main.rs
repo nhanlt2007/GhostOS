@@ -92,7 +92,11 @@ enum Cmd {
         timeout: u64,
     },
     /// Save an explicit checkpoint before an external edit.
-    Checkpoint,
+    Checkpoint {
+        /// Force a new Unix base for small files (64 KiB each, 64 MiB total).
+        #[arg(long)]
+        pack_base: bool,
+    },
     /// Save an initial checkpoint and follow persistent changes until Ctrl+C or a limit.
     Watch {
         /// Filesystem event source.
@@ -258,9 +262,9 @@ fn start() -> Result<()> {
             max_checkpoints,
             max_polls,
         ),
-        Cmd::Checkpoint => {
+        Cmd::Checkpoint { pack_base } => {
             let w = Workspace::lock(&root, false)?;
-            let (s, d) = checkpoint(&w)?;
+            let (s, d) = save_checkpoint(&w, pack_base)?;
             report_checkpoint(&s, d);
             Ok(())
         }
@@ -633,23 +637,31 @@ fn demo(interactive: bool) -> Result<()> {
 
 fn report_checkpoint(s: &ghost_rewind::Snapshot, d: Duration) {
     println!(
-        "step={} checkpoint={:.3} ms cow={} reuse={} incremental={} patch_files={}",
+        "step={} checkpoint={:.3} ms cow={} reuse={} incremental={} patch_files={} packed_base={}",
         s.id,
         d.as_secs_f64() * 1000.,
         s.cow,
         s.reused,
         s.patch_files().is_some() && !s.reused,
-        s.patch_files().filter(|_| !s.reused).unwrap_or(0)
+        s.patch_files().filter(|_| !s.reused).unwrap_or(0),
+        s.packed_base()
     );
 }
 
 fn checkpoint(w: &Workspace) -> Result<(ghost_rewind::Snapshot, Duration)> {
+    save_checkpoint(w, false)
+}
+fn save_checkpoint(w: &Workspace, pack_base: bool) -> Result<(ghost_rewind::Snapshot, Duration)> {
     let now = now()?;
     let start = Instant::now();
     let a = Action::RunShell {
         command: "checkpoint".into(),
     };
-    let s = w.begin_guarded(&a)?;
+    let s = if pack_base {
+        w.begin_packed(&a)?
+    } else {
+        w.begin_guarded(&a)?
+    };
     finish_checkpoint(w, s, a, now, start)
 }
 

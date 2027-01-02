@@ -37,11 +37,15 @@ fn sample(root: &Path, path: &Path) -> Result<String> {
         return Ok(String::new());
     }
     let text = super::Target::bind(root, path, false)?.read()?;
+    preview_text(text.as_bytes())
+}
+fn preview_text(bytes: &[u8]) -> Result<String> {
+    let text = std::str::from_utf8(bytes)?;
     ensure!(
         text.len() <= LIMIT && !text.contains('\0'),
         "large or binary file"
     );
-    Ok(ghost_core::firewall::redact(&text))
+    Ok(ghost_core::firewall::redact(text))
 }
 pub(crate) fn diff(root: &Path, s: &Snapshot, paths: &[PathBuf]) -> String {
     let mut result = String::new();
@@ -50,9 +54,12 @@ pub(crate) fn diff(root: &Path, s: &Snapshot, paths: &[PathBuf]) -> String {
             break;
         }
         let name = super::printable(&p.to_string_lossy()).replace(['\n', '\t'], "?");
-        let saved = s
-            .source_dir(p)
-            .map_or_else(|| Ok(String::new()), |dir| sample(dir, p));
+        let saved = if let Some(bytes) = s.packed_bytes(p) {
+            preview_text(bytes)
+        } else {
+            s.source_dir(p)
+                .map_or_else(|| Ok(String::new()), |dir| sample(dir, p))
+        };
         match (saved, sample(root, p)) {
             (Ok(old), Ok(new)) if old != new => {
                 let diff = similar::TextDiff::configure()

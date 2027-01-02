@@ -1,10 +1,12 @@
 //! Locked, verified checkpoints and workspace recovery.
 mod incremental;
 mod merkle;
+mod packed;
 mod recovery;
 use anyhow::{bail, ensure, Context, Result};
 use ghost_core::{directory, internal_file, now, private_dir, Action, StateLedger, StepRecord};
 use incremental::{source, Patch};
+use packed::Payload;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "macos")]
@@ -89,10 +91,13 @@ fn stream_digest(f: File, expected: u64) -> Result<String> {
     let mut hash = Sha256::new();
     let count = io::copy(&mut f.take(expected + 1), &mut hash)?;
     ensure!(count == expected, "file length changed during scan");
+    hex_digest(hash.finalize().into())
+}
+fn hex_digest(digest: [u8; 32]) -> Result<String> {
     // Avoid the formatter's per-byte overhead on small source files.
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = vec![0; 64];
-    for (pair, byte) in hex.chunks_exact_mut(2).zip(hash.finalize()) {
+    for (pair, byte) in hex.chunks_exact_mut(2).zip(digest) {
         pair[0] = HEX[(byte >> 4) as usize];
         pair[1] = HEX[(byte & 15) as usize];
     }
@@ -960,7 +965,7 @@ pub struct Snapshot {
     pub digest: String,
     tree: Tree,
     root: PathBuf,
-    data: PathBuf,
+    data: Payload,
     patch: Option<Patch>,
 }
 impl Snapshot {
@@ -974,16 +979,20 @@ impl Snapshot {
             !self.tree.values().any(|n| matches!(n, Node::Link(_))),
             "race refuses symlinks"
         );
+        if let Some(pack) = &self.data.pack {
+            pack.stage(self.patch.as_ref(), destination, &self.tree)?;
+            return Ok(false);
+        }
         if self.patch.is_some() {
             incremental::materialize(
-                &self.data,
+                &self.data.dir,
                 self.patch.as_ref(),
                 destination,
                 &self.tree,
                 true,
             )
         } else {
-            replicate(&self.data, destination, &self.tree, true)
+            replicate(&self.data.dir, destination, &self.tree, true)
         }
     }
     /// Added, modified and removed relative file names.
@@ -1009,6 +1018,8 @@ impl Snapshot {
                 "reuse"
             } else if self.patch.is_some() {
                 "incremental"
+            } else if self.packed_base() {
+                "packed"
             } else if self.cow {
                 "CoW"
             } else {
@@ -1036,11 +1047,29 @@ impl Snapshot {
             },
         }
     }
-    /// Directory containing a particular saved path, or None when it was absent.
+    /// Whether this checkpoint uses a packed full base.
+    pub fn packed_base(&self) -> bool {
+        self.data.pack.is_some()
+    }
+
+    /// Verified packed contents when the path belongs to the base, not a patch.
+    pub fn packed_bytes(&self, path: &Path) -> Option<&[u8]> {
+        if !self.tree.contains_key(path)
+            || self.patch.as_ref().is_some_and(|p| p.files.contains(path))
+        {
+            return None;
+        }
+        self.data.pack.as_ref()?.get(path)
+    }
+
+    /// Directory backing a saved path. Packed base files use packed_bytes instead.
     pub fn source_dir(&self, path: &Path) -> Option<&Path> {
+        if self.packed_base() && !self.patch.as_ref().is_some_and(|p| p.files.contains(path)) {
+            return None;
+        }
         self.tree
             .contains_key(path)
-            .then(|| source(&self.data, self.patch.as_ref(), path))
+            .then(|| source(&self.data.dir, self.patch.as_ref(), path))
     }
     /// Number of regular files stored in a sparse checkpoint, including zero for deletions.
     pub fn patch_files(&self) -> Option<usize> {
@@ -1060,7 +1089,7 @@ impl Snapshot {
     pub fn private_bytes(&self) -> Option<u64> {
         #[cfg(target_os = "macos")]
         {
-            let dir = pin_dir(self.patch.as_ref().map_or(&self.data, |p| &p.dir)).ok()?;
+            let dir = pin_dir(self.patch.as_ref().map_or(&self.data.dir, |p| &p.dir)).ok()?;
             let mut sizes: Vec<_> = self
                 .tree
                 .iter()
@@ -1182,7 +1211,13 @@ impl Workspace {
     }
     /// Reuse an identical, independently verified snapshot in guarded mode only.
     pub fn begin_guarded(&self, action: &Action) -> Result<Snapshot> {
-        self.capture_impl(true, Some(action), true, None)
+        self.capture_impl(true, Some(action), true, None, false)
+    }
+    /// Start a new full base with bounded sequential storage on Unix.
+    /// Subsequent guarded checkpoints can reference it as usual.
+    pub fn begin_packed(&self, action: &Action) -> Result<Snapshot> {
+        ensure!(cfg!(unix), "packed checkpoints require Unix");
+        self.capture_impl(false, Some(action), false, None, true)
     }
     /// Compare against a watcher checkpoint and capture the exact scan that
     /// detected the change. Only this lease may supply a pre-scanned tree.
@@ -1196,7 +1231,7 @@ impl Workspace {
         if previous.tree == tree {
             return Ok(None);
         }
-        self.capture_impl(true, Some(action), true, Some(tree))
+        self.capture_impl(true, Some(action), true, Some(tree), false)
             .map(Some)
     }
     /// Open a checkpoint for inspection after verifying its manifest and payload.
@@ -1258,7 +1293,7 @@ impl Workspace {
         Ok(())
     }
     fn capture(&self, prefer_clone: bool, action: Option<&Action>) -> Result<Snapshot> {
-        self.capture_impl(prefer_clone, action, false, None)
+        self.capture_impl(prefer_clone, action, false, None, false)
     }
     fn capture_impl(
         &self,
@@ -1266,6 +1301,7 @@ impl Workspace {
         action: Option<&Action>,
         dedup: bool,
         scanned: Option<Tree>,
+        pack_base: bool,
     ) -> Result<Snapshot> {
         private_dir(&self.root.join(".ghostos"), false)?;
         private_dir(&self.store, false)?;
@@ -1336,6 +1372,12 @@ impl Workspace {
         };
         let plan = base
             .as_ref()
+            .filter(|b| {
+                b.data.pack.is_none()
+                    || !tree
+                        .values()
+                        .any(|n| matches!(n,Node::File(_,m,_) if *m>0o777))
+            })
             .and_then(|b| incremental::plan(&b.tree, &tree));
         let bytes = match (&plan, &mut base) {
             (Some(plan), Some(base)) => plan.encode(&tree, base)?,
@@ -1358,9 +1400,15 @@ impl Workspace {
         } else if let (Some(plan), Some(base)) = (plan, base) {
             let (data, patch, cow) = plan.stage(&self.root, temp.path(), &dest, base)?;
             (data, Some(patch), cow)
+        } else if pack_base {
+            (
+                Payload::create(&self.root, temp.path(), &dest, &tree)?,
+                None,
+                false,
+            )
         } else {
             let cow = replicate(&self.root, &temp.path().join("data"), &tree, prefer_clone)?;
-            (dest.join("data"), None, cow)
+            (Payload::directory(dest.join("data")), None, cow)
         };
         save_meta(&temp.path().join("manifest.json"), &bytes)?;
         if let Some(a) = action {
@@ -1505,10 +1553,9 @@ impl Workspace {
         let staged = temp.path().join("new");
         let old = temp.path().join("old");
         fs::create_dir(&old)?;
-        let sparse = !structural;
-        if sparse {
+        if !structural && src.pack.is_none() {
             stage_files(
-                &src,
+                &src.dir,
                 patch.as_ref(),
                 &staged,
                 &old,
@@ -1519,11 +1566,17 @@ impl Workspace {
             for root in &roots {
                 fs::create_dir_all(old.join(root.parent().context("missing parent")?))?;
             }
-            if patch.is_some() {
+            if let Some(pack) = &src.pack {
+                pack.stage(
+                    patch.as_ref(),
+                    &staged,
+                    &incremental::subset(&expected, &roots),
+                )?;
+            } else if patch.is_some() {
                 let selected = incremental::subset(&expected, &roots);
-                incremental::materialize(&src, patch.as_ref(), &staged, &selected, true)?;
+                incremental::materialize(&src.dir, patch.as_ref(), &staged, &selected, true)?;
             } else {
-                stage_roots(&src, &staged, &expected, &roots, true)?;
+                stage_roots(&src.dir, &staged, &expected, &roots, true)?;
             }
         }
         // Preserve the pre-rewind tree until verification AND ledger commit succeed.
@@ -1660,7 +1713,7 @@ mod tests {
         Ok(())
     }
 
-    fn guarded(w: &Workspace) -> Result<Snapshot> {
+    pub(super) fn guarded(w: &Workspace) -> Result<Snapshot> {
         let snapshot = w.begin_guarded(&Action::ReadFile {
             path: "src/sub/0".into(),
         })?;
@@ -1695,7 +1748,7 @@ mod tests {
         fs::write(&saved, "bad")?;
         assert!(w.begin_guarded(&action).is_err());
         fs::write(&saved, "new")?;
-        fs::write(base.data.join("src/source-file-1000.rs"), "bad")?;
+        fs::write(base.data.dir.join("src/source-file-1000.rs"), "bad")?;
         assert!(w.begin_guarded(&action).is_err());
         assert_eq!(fs::read(root.join(path))?, b"new");
         assert_eq!(w.ledger().read()?.len(), 3);
@@ -1721,7 +1774,7 @@ mod tests {
         assert!(second.source_dir(Path::new("src/sub/1")).is_none());
         assert_eq!(
             second.source_dir(Path::new("src/sub/2")),
-            Some(first.data.as_path())
+            Some(first.data.dir.as_path())
         );
         let again = guarded(&w)?;
         assert!(again.reused && again.patch_files() == Some(2));
@@ -1735,7 +1788,13 @@ mod tests {
         saved.fork(&dest)?;
         assert!(scan(&dest, false)? == second.tree);
         let copy = dest.with_file_name("copy");
-        incremental::materialize(&saved.data, saved.patch.as_ref(), &copy, &saved.tree, false)?;
+        incremental::materialize(
+            &saved.data.dir,
+            saved.patch.as_ref(),
+            &copy,
+            &saved.tree,
+            false,
+        )?;
         assert!(scan(&copy, false)? == second.tree);
         fs::remove_dir_all(root.join("src"))?;
         w.rewind_to(again.id)?;
@@ -1771,9 +1830,9 @@ mod tests {
         fs::write(&live, "local")?;
         assert!(w.rewind_to(patch.id).is_err());
         fs::write(&file, "changed")?;
-        fs::write(first.data.join("src/sub/139"), "corrupt")?;
+        fs::write(first.data.dir.join("src/sub/139"), "corrupt")?;
         assert!(w.rewind_to(patch.id).is_err());
-        fs::write(first.data.join("src/sub/139"), "initial")?;
+        fs::write(first.data.dir.join("src/sub/139"), "initial")?;
         fs::write(w.store.join("2/parent"), "2")?;
         assert!(w.rewind_to(patch.id).is_err());
         assert_eq!(fs::read_to_string(live)?, "local");
@@ -1915,7 +1974,7 @@ mod tests {
         let snap = w.snapshot()?;
         record(&w, &snap)?;
         fs::remove_dir_all(root.join("module"))?;
-        fs::write(snap.data.join("keep"), "altered")?;
+        fs::write(snap.data.dir.join("keep"), "altered")?;
         assert!(w.rewind_to(snap.id).is_err());
         assert_eq!(fs::read_to_string(root.join("keep"))?, "trusted");
         assert!(!root.join("module").exists());
@@ -1977,7 +2036,7 @@ mod tests {
             assert!(snap.private_bytes().is_some());
         }
         fs::write(src.join("0"), "local")?;
-        fs::write(snap.data.join("src/2048"), "other")?;
+        fs::write(snap.data.dir.join("src/2048"), "other")?;
         assert!(w.rewind_to(snap.id).is_err());
         assert_eq!(fs::read_to_string(src.join("0"))?, "local");
         assert_eq!(w.ledger().read()?.len(), 1);
@@ -2144,7 +2203,7 @@ mod tests {
         let w = Workspace::lock(t.path(), false)?;
         let s = w.snapshot()?;
         record(&w, &s)?;
-        fs::write(s.data.join("file"), "tampered")?;
+        fs::write(s.data.dir.join("file"), "tampered")?;
         fs::write(&f, "valuable")?;
         assert!(w.rewind_to(1).is_err());
         assert_eq!(fs::read_to_string(f)?, "valuable");
@@ -2293,11 +2352,11 @@ mod tests {
         assert!(second.reused && !second.cow);
         let third = w.begin_guarded(&a)?;
         record(&w, &third)?;
-        assert_eq!(third.data, first.data);
+        assert_eq!(third.data.dir, first.data.dir);
         fs::write(&path, "now")?;
         w.rewind_to(3)?;
         assert_eq!(fs::read_to_string(&path)?, "before");
-        fs::write(first.data.join("x"), "damaged")?;
+        fs::write(first.data.dir.join("x"), "damaged")?;
         assert!(w.begin_guarded(&a).is_err());
         assert!(w.rewind_to(2).is_err());
         assert_eq!(fs::read_to_string(&path)?, "before");

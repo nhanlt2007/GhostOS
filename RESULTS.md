@@ -4,6 +4,34 @@ Measured on Apple M5 Pro, macOS arm64, APFS. Rust stable 1.101.0 and Cargo 1.101
 
 ## Repository benchmarks
 
+### Packed bases for small files
+
+On APFS, one sequential read of `data.pack` replaces opening 10,000 stored files on each verification. GhostOS still hashes every stored file and scans the live tree. The first `ghost checkpoint --pack-base` writes a separate 10,238,993-byte copy in this fixture. Both full manifests are 1,036,076 bytes. These are logical lengths. The packed base trades disk space and memory for fewer filesystem operations. Subsequent one-file patches use APFS CoW.
+
+| Wall time in ms | CoW p50 | Packed p50 | Change | CoW p99 | Packed p99 | Faster pairs |
+|:---|---:|---:|---:|---:|---:|---:|
+| Incremental checkpoint | 167.906 | 96.653 | -42.44% | 198.899 | 150.666 | 20/20 |
+| Rewind 30 changes | 228.105 | 158.774 | -30.39% | 253.011 | 186.409 | 20/20 |
+| Rewind unchanged tree | 149.860 | 79.043 | -47.26% | 168.999 | 83.719 | 20/20 |
+
+The [raw results](benchmarks/packed-10k.json) compare [1be16d6](https://github.com/nhanlt2007/GhostOS/commit/1be16d63ba8729c09b1da2585d61af2d14de8b2d) with the packed option. The release CLIs alternated order for 20 pairs. Each repository started with 10,000 files of 1 KiB. One file changed before each checkpoint. Each first rewind restored ten edits, ten additions and ten deletions. Each second rewind targeted the same step immediately. Independent path and SHA-256 checks passed after all 84 rewinds. Timings include CLI startup and exclude the external checks. Nearest-rank p99 is the maximum of 20 samples.
+
+Round zero was a single full checkpoint per CLI, excluded from the table. It took 632.225 ms with CoW and 193.624 ms packed. The corresponding changed rewinds took 246.120 ms and 167.396 ms. These measurements cover sparse recovery. Rebuilding an entire deleted tree still requires writing each file. The 20 ms checkpoint and 15 ms rewind targets remain open.
+
+| CPU time p50 in ms across threads | CoW system | Packed system | CoW total | Packed total |
+|:---|---:|---:|---:|---:|
+| Incremental checkpoint | 1776.075 | 792.323 | 1819.707 | 828.976 |
+| Rewind 30 changes | 2509.567 | 1559.901 | 2567.491 | 1612.004 |
+| Rewind unchanged tree | 1787.799 | 788.502 | 1829.303 | 824.739 |
+
+To reproduce, build the baseline as `../ghost-before` and this release CLI as `./ghost` on APFS.
+
+```sh
+python3 benchmarks/run_bench.py --paired-incremental --profile-rewind --pack-base --sizes 10000 --rounds 20 --baseline ../ghost-before --output packed-10k.json
+```
+
+In the [QEMU lab](#merkle-checkpoints-and-vm-power-cuts), append `packed` to the command ending in `check-vm.py 10000`. All four simulated cuts on Linux ext4 recovered 10,000 files and a verified ledger after reboot. The cuts covered checkpoint publication, the first move, the point before sync and the committed rewind. This exercises guest interruption while the host and its disk cache remain powered.
+
 ### SHA-256 scans and rewind
 
 The baseline is [2c32359](https://github.com/nhanlt2007/GhostOS/commit/2c32359c5936739f7fbf04d4a133ad8b1d0d8f90). Each test alternated the order of two release CLIs for 20 pairs after round zero. Times include CLI startup. The p99 is the maximum of 20 observations, so individual outliers matter. A negative change means lower latency.

@@ -83,6 +83,10 @@ A transient edit can disappear before a scan. Run `ghost checkpoint` immediately
 
 Guarded actions, MCP and explicit checkpoints automatically reuse identical trees. For projects with at least 128 entries, small file changes can share one verified full base. Each patch stores the added or modified files relative to that base. New full checkpoints use 256 SHA-256 Merkle pages. A sparse manifest records the changed files, deletions and updated root. GhostOS still reads the entire base to verify it. Directory changes, symlinks or changes exceeding a quarter of the current entries trigger a full snapshot. Keep the entire `.ghostos` directory together. Back up older workspaces before upgrading. Earlier binaries cannot read the new Merkle format. [10,000-file results and VM power cuts](RESULTS.md#merkle-checkpoints-and-vm-power-cuts).
 
+**Many small files on macOS or Linux?** After making a separate backup, run `ghost checkpoint --pack-base` once. This writes a fresh full copy in one file. Continue with `ghost checkpoint` for later edits. Eligible steps share that base until the next full checkpoint. CoW remains the default where available. On [10,000 files on APFS](RESULTS.md#packed-bases-for-small-files), median incremental checkpoint time fell from 167.906 to 96.653 ms and rewind of 30 changes from 228.105 to 158.774 ms.
+
+Use this option for ordinary source files up to 64 KiB each and 64 MiB combined, without links. It stores contents and basic modes only. Each loaded base needs up to 64 MiB of RAM for file data plus its index. Windows and older versions cannot restore dependent steps. [Storage limits](SECURITY.md#enforcement-and-limits)
+
 ## Race three solutions
 
 Start with a trusted project and installed local Ollama models. Only the task and optional selected source are sent to the loopback model server after filtering. Choose a single model for three prompt variants or pass up to three names.

@@ -46,7 +46,7 @@ def record_cpu(row, op, before):
     for kind, start, end in zip(("user", "system"), before, child_cpu()):
         row[f"{op}_{kind}_us"] = round((end - start) * 1_000_000)
 
-def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False, profile=False):
+def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False, profile=False, packed=False):
     roots = {}
     methods = ("Baseline","GhostOS") if baseline else ("Git","cp -r","GhostOS")
     for name in methods:
@@ -82,6 +82,8 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             if expected is None:
                 expected = before
             assert expected==before
+            packed_base = packed and name == "GhostOS"
+            pack_now = packed_base and i == -1
             counters = {}
             if profile:
                 cpu = child_cpu()
@@ -92,13 +94,16 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             elif name=="cp -r":
                 run(root,"cp","-r",src,backup)
             else:
-                result = run(root,binary,"checkpoint")
+                result = run(root,binary,"checkpoint",*(["--pack-base"] if pack_now else []))
             save = time.perf_counter_ns()-start
             if profile:
                 record_cpu(counters, "snapshot", cpu)
             if name not in ("Git","cp -r"):
-                if "cow=true reuse=false" not in result:
-                    raise RuntimeError(f"Expected native CoW without exact reuse, got {result}")
+                expected_cow = "cow=false" if pack_now else "cow=true"
+                if expected_cow not in result.split() or "reuse=false" not in result.split():
+                    raise RuntimeError(f"Unexpected checkpoint storage: {result}")
+                if packed_base != ("packed_base=true" in result.split()):
+                    raise RuntimeError(f"Unexpected base type: {result}")
                 if incremental:
                     patch = (paired or name == "GhostOS") and i >= 0
                     if ("incremental=true" in result) != patch:
@@ -111,6 +116,11 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
                     assert (saved/"parent").read_text()=="1"
                     assert not (saved/"data").exists()
                     assert sorted(p.relative_to(saved/"patch").as_posix() for p in (saved/"patch").rglob("*"))==["src","src/f0.rs"]
+                elif pack_now:
+                    pack = saved / "data.pack"
+                    assert pack.is_file() and not (saved/"data").exists()
+                    assert pack.stat().st_size == (n-1)*1024 + (src/"f0.rs").stat().st_size
+                    counters["pack_bytes"] = pack.stat().st_size
                 else:
                     assert (saved/"data"/"src").is_dir()
             if structural:
@@ -150,6 +160,8 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
             rows.append(dict(files=n,round=i+1,method=name,snapshot_ns=save,rewind_ns=restore,**counters))
             if incremental:
                 rows[-1]["backend"] = "patch" if patch else "full"
+                if packed:
+                    rows[-1]["base_storage"] = "pack" if packed_base else "cow"
                 manifest = (saved / "manifest.json").read_bytes()
                 rows[-1]["manifest_bytes"] = len(manifest)
                 if patch and name == "GhostOS":
@@ -182,7 +194,10 @@ if __name__=="__main__":
     scenarios.add_argument("--incremental",action="store_true",help="Separate round zero (full base) from subsequent single-file checkpoints")
     scenarios.add_argument("--paired-incremental",action="store_true",help="Require one-file patches from BOTH release builds after round zero")
     ap.add_argument("--profile-rewind",action="store_true",help="Include child CPU times and a second, unchanged rewind in each paired incremental round")
+    ap.add_argument("--pack-base",action="store_true",help="Compare a packed candidate base to the native CoW baseline on Unix")
     args=ap.parse_args()
+    if args.pack_base and (not args.paired_incremental or os.name != "posix"):
+        ap.error("--pack-base requires POSIX and --paired-incremental")
     if args.profile_rewind and (not args.paired_incremental or os.name != "posix"):
         ap.error("--profile-rewind requires POSIX and --paired-incremental")
     args.incremental = args.incremental or args.paired_incremental
@@ -202,6 +217,6 @@ if __name__=="__main__":
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental,args.profile_rewind))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental,args.profile_rewind,args.pack_base))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
     table([row for row in data if row["round"]>0])
