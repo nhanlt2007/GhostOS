@@ -10,24 +10,28 @@ On APFS, one sequential read of `data.pack` replaces opening 10,000 stored files
 
 | Wall time in ms | CoW p50 | Packed p50 | Change | CoW p99 | Packed p99 | Faster pairs |
 |:---|---:|---:|---:|---:|---:|---:|
-| Incremental checkpoint | 167.906 | 96.653 | -42.44% | 198.899 | 150.666 | 20/20 |
-| Rewind 30 changes | 228.105 | 158.774 | -30.39% | 253.011 | 186.409 | 20/20 |
-| Rewind unchanged tree | 149.860 | 79.043 | -47.26% | 168.999 | 83.719 | 20/20 |
+| Incremental checkpoint | 166.971 | 98.938 | -40.75% | 188.102 | 129.532 | 20/20 |
+| Rewind 30 changes | 229.356 | 165.370 | -27.90% | 279.428 | 215.399 | 20/20 |
+| Rewind unchanged tree | 155.464 | 81.998 | -47.26% | 165.789 | 94.244 | 20/20 |
+| Rebuild all 10,000 files | 664.702 | 495.283 | -25.49% | 720.706 | 511.828 | 20/20 |
 
 The [raw results](benchmarks/packed-10k.json) compare [1be16d6](https://github.com/nhanlt2007/GhostOS/commit/1be16d63ba8729c09b1da2585d61af2d14de8b2d) with the packed option. The release CLIs alternated order for 20 pairs. Each repository started with 10,000 files of 1 KiB. One file changed before each checkpoint. Each first rewind restored ten edits, ten additions and ten deletions. Each second rewind targeted the same step immediately. Independent path and SHA-256 checks passed after all 84 rewinds. Timings include CLI startup and exclude the external checks. Nearest-rank p99 is the maximum of 20 samples.
 
-Round zero was a single full checkpoint per CLI, excluded from the table. It took 632.225 ms with CoW and 193.624 ms packed. The corresponding changed rewinds took 246.120 ms and 167.396 ms. These measurements cover sparse recovery. Rebuilding an entire deleted tree still requires writing each file. The 20 ms checkpoint and 15 ms rewind targets remain open.
+A [second run](benchmarks/packed-restore-10k.json) removed the entire `src` directory after each checkpoint. Both CLIs reported 10,000 restored files and passed independent digest checks on all 42 rewinds including round zero. Packed restores create the directory structure first, write files concurrently in a temporary tree and verify it before moving any live files.
+
+Round zero was a single full checkpoint per CLI in each run, excluded from the table. In the 30-change scenario it took 630.048 ms with CoW and 191.071 ms packed. The corresponding changed rewinds took 245.534 ms and 166.734 ms. The 20 ms checkpoint and 15 ms rewind targets remain open.
 
 | CPU time p50 in ms across threads | CoW system | Packed system | CoW total | Packed total |
 |:---|---:|---:|---:|---:|
-| Incremental checkpoint | 1776.075 | 792.323 | 1819.707 | 828.976 |
-| Rewind 30 changes | 2509.567 | 1559.901 | 2567.491 | 1612.004 |
-| Rewind unchanged tree | 1787.799 | 788.502 | 1829.303 | 824.739 |
+| Incremental checkpoint | 1732.995 | 764.148 | 1775.826 | 800.506 |
+| Rewind 30 changes | 2474.964 | 1517.702 | 2532.317 | 1572.214 |
+| Rewind unchanged tree | 1765.859 | 771.529 | 1809.715 | 808.412 |
 
 To reproduce, build the baseline as `../ghost-before` and this release CLI as `./ghost` on APFS.
 
 ```sh
 python3 benchmarks/run_bench.py --paired-incremental --profile-rewind --pack-base --sizes 10000 --rounds 20 --baseline ../ghost-before --output packed-10k.json
+python3 benchmarks/run_bench.py --paired-incremental --remove-src --pack-base --sizes 10000 --rounds 20 --baseline ../ghost-before --output packed-restore-10k.json
 ```
 
 In the [QEMU lab](#merkle-checkpoints-and-vm-power-cuts), append `packed` to the command ending in `check-vm.py 10000`. All four simulated cuts on Linux ext4 recovered 10,000 files and a verified ledger after reboot. The cuts covered checkpoint publication, the first move, the point before sync and the committed rewind. This exercises guest interruption while the host and its disk cache remain powered.

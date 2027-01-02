@@ -2,6 +2,8 @@
 
 ## 1.0.0 · Unreleased
 
+- Parallelized packed restores in the staging directory and added a benchmark that removes all 10,000 source files.
+
 - Added an optional Unix base format for many small files. Run `ghost checkpoint --pack-base` once, then use regular checkpoints. Back up first. Earlier versions and Windows cannot restore steps that depend on a packed base.
 
 - Enabled runtime SHA-256 acceleration on Apple Silicon and bounded scan concurrency by CPU count. Rewinds that already match a verified checkpoint can skip staging. Pending recovery still runs the full transaction.

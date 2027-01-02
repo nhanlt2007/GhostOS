@@ -171,38 +171,45 @@ impl Pack {
         #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir(dst)?;
+        let mut files = Vec::new();
         for (path, node) in selected {
-            let to = dst.join(path);
             match node {
-                Node::Dir(_) => fs::create_dir(to)?,
+                Node::Dir(_) => fs::create_dir(dst.join(path))?,
                 Node::File(_, permissions, expected_size) => {
-                    ensure!(*permissions <= 0o777, "unsafe packed file mode");
-                    let mut options = File::options();
-                    options.write(true).create_new(true);
-                    #[cfg(unix)]
-                    options.mode(0o600);
-                    let mut out = options.open(&to)?;
-                    if let Some(layer) = patch.filter(|l| l.files.contains(path)) {
-                        // Patch files can exceed the per-file pack size.
-                        let (input, meta) = open_regular(&layer.dir.join(path))?;
-                        ensure!(
-                            meta.len() == *expected_size && *expected_size <= MAX_BYTES,
-                            "patch size changed"
-                        );
-                        ensure!(
-                            io::copy(&mut input.take(meta.len() + 1), &mut out)? == meta.len(),
-                            "patch changed"
-                        );
-                    } else {
-                        let data = self.get(path).context("missing packed file")?;
-                        out.write_all(data)?;
-                    }
-                    #[cfg(unix)]
-                    out.set_permissions(fs::Permissions::from_mode(*permissions))?;
+                    files.push((path, permissions, expected_size))
                 }
                 Node::Link(_) => bail!("link in packed checkpoint"),
             }
         }
+        // Parents exist before workers start. Install directory modes only after all writes finish.
+        parallel(&mut files, |job| {
+            let (path, permissions, expected_size) = *job;
+            let to = dst.join(path);
+            ensure!(*permissions <= 0o777, "unsafe packed file mode");
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            options.mode(0o600);
+            let mut out = options.open(&to)?;
+            if let Some(layer) = patch.filter(|l| l.files.contains(path)) {
+                // Patch files can exceed the per-file pack size.
+                let (input, meta) = open_regular(&layer.dir.join(path))?;
+                ensure!(
+                    meta.len() == *expected_size && *expected_size <= MAX_BYTES,
+                    "patch size changed"
+                );
+                ensure!(
+                    io::copy(&mut input.take(meta.len() + 1), &mut out)? == meta.len(),
+                    "patch changed"
+                );
+            } else {
+                let data = self.get(path).context("missing packed file")?;
+                out.write_all(data)?;
+            }
+            #[cfg(unix)]
+            out.set_permissions(fs::Permissions::from_mode(*permissions))?;
+            Ok(())
+        })?;
         #[cfg(unix)]
         for (p, node) in selected.iter().rev() {
             if let Node::Dir(m) = node {

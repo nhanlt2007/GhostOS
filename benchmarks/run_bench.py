@@ -46,7 +46,7 @@ def record_cpu(row, op, before):
     for kind, start, end in zip(("user", "system"), before, child_cpu()):
         row[f"{op}_{kind}_us"] = round((end - start) * 1_000_000)
 
-def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False, profile=False, packed=False):
+def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, paired=False, profile=False, packed=False, remove_src=False):
     roots = {}
     methods = ("Baseline","GhostOS") if baseline else ("Git","cp -r","GhostOS")
     for name in methods:
@@ -123,7 +123,10 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
                     counters["pack_bytes"] = pack.stat().st_size
                 else:
                     assert (saved/"data"/"src").is_dir()
-            if structural:
+            if remove_src:
+                counters["scenario"] = "remove-src"
+                shutil.rmtree(src)
+            elif structural:
                 shutil.rmtree((src if structural == "nested" else root)/"module")
             else:
                 for j in range(10):
@@ -140,8 +143,10 @@ def measure(n, rounds, tmp, baseline=None, structural=False, incremental=False, 
                 shutil.rmtree(src)
                 run(root,"cp","-r",backup,src)
             else:
-                run(root,binary,"rewind",result.split()[0].split("=")[1])
+                rewound = run(root,binary,"rewind",result.split()[0].split("=")[1])
             restore = time.perf_counter_ns()-start
+            if remove_src:
+                assert f"restored={n}" in rewound.split()
             if profile:
                 record_cpu(counters, "rewind", cpu)
             assert state(root, structural)==expected
@@ -195,7 +200,10 @@ if __name__=="__main__":
     scenarios.add_argument("--paired-incremental",action="store_true",help="Require one-file patches from BOTH release builds after round zero")
     ap.add_argument("--profile-rewind",action="store_true",help="Include child CPU times and a second, unchanged rewind in each paired incremental round")
     ap.add_argument("--pack-base",action="store_true",help="Compare a packed candidate base to the native CoW baseline on Unix")
+    ap.add_argument("--remove-src",action="store_true",help="Remove every source file before each paired incremental rewind")
     args=ap.parse_args()
+    if args.remove_src and not args.paired_incremental:
+        ap.error("--remove-src requires --paired-incremental")
     if args.pack_base and (not args.paired_incremental or os.name != "posix"):
         ap.error("--pack-base requires POSIX and --paired-incremental")
     if args.profile_rewind and (not args.paired_incremental or os.name != "posix"):
@@ -217,6 +225,6 @@ if __name__=="__main__":
     data=[]
     for n in args.sizes:
         with tempfile.TemporaryDirectory() as tmp:
-            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental,args.profile_rewind,args.pack_base))
+            data.extend(measure(n,args.rounds,Path(tmp),args.baseline,"nested" if args.nested_module else args.remove_module,args.incremental,args.paired_incremental,args.profile_rewind,args.pack_base,args.remove_src))
             args.output.write_text(json.dumps(data,indent=2)+"\n")
     table([row for row in data if row["round"]>0])
