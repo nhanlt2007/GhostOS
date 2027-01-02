@@ -115,6 +115,16 @@ fn no_desktop_access_by_default_or_for_sensitive_apps() -> Result<()> {
     let err = cmd(p, &["status", "--ui"])?;
     assert!(!err.status.success());
     assert!(String::from_utf8(err.stderr)?.contains("desktop access disabled"));
+    #[cfg(not(target_os = "macos"))]
+    for args in [
+        vec!["status", "--ui", "--allow-app", "TextEdit"],
+        vec!["run", "open app TextEdit", "--allow-app", "TextEdit"],
+    ] {
+        let out = cmd(p, &args)?;
+        assert!(!out.status.success());
+        assert!(String::from_utf8(out.stderr)?.contains("Accessibility requires macOS"));
+        assert!(!p.join(".ghostos").exists());
+    }
     for args in [
         vec!["run", "open app Safari", "--allow-app", "TextEdit"],
         vec!["run", "open app Terminal", "--allow-app", "Terminal"],
@@ -126,6 +136,7 @@ fn no_desktop_access_by_default_or_for_sensitive_apps() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn private_metadata_secret_files_and_redaction() -> Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -171,6 +182,7 @@ fn digest_pins_the_exact_reviewed_plan_before_any_side_effect() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[test]
 fn rejects_linked_plans_and_insecure_metadata() -> Result<()> {
     use std::os::unix::fs::{symlink, PermissionsExt};
@@ -230,5 +242,315 @@ fn reading_untrusted_text_never_emits_terminal_control_sequences() -> Result<()>
     assert!(!out.contains(['\x1b', '\x07', '\r', '\u{202e}']));
     assert!(out.contains("visible"));
     assert_eq!(fs::read_to_string(p.join("untrusted"))?, text);
+    Ok(())
+}
+
+#[test]
+fn implicit_rewind_protects_manual_changes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    ok(root, &["run", "write", "--mock"])?;
+    let file = root.join("ghost.txt");
+    fs::write(&file, "manual change")?;
+    let before = ok(root, &["log"])?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    assert_eq!(fs::read_to_string(&file)?, "manual change");
+    assert_eq!(ok(root, &["log"])?, before);
+    ok(root, &["rewind", "1"])?;
+    assert!(!file.exists());
+    Ok(())
+}
+
+#[test]
+fn implicit_rewind_never_replays_an_undone_action() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    ok(root, &["run", "write", "--mock"])?;
+    ok(root, &["rewind"])?;
+    let later = root.join("my-work");
+    fs::create_dir(&later)?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    assert!(later.is_dir());
+    Ok(())
+}
+
+#[test]
+fn implicit_rewind_detects_unrelated_new_files() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    ok(root, &["run", "write", "--mock"])?;
+    fs::write(root.join("draft.md"), "keep me")?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    assert_eq!(fs::read_to_string(root.join("draft.md"))?, "keep me");
+    fs::remove_file(root.join("draft.md"))?;
+    ok(root, &["rewind"])?;
+    assert!(!root.join("ghost.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn explicit_checkpoints_require_review_before_destructive_restore() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let file = root.join("draft.txt");
+    fs::write(&file, "before\n")?;
+    ok(root, &["checkpoint"])?;
+    fs::write(&file, "after\nAPI_KEY=private_value\n")?;
+    assert!(!cmd(root, &["rewind"])?.status.success());
+    let before = ok(root, &["log"])?;
+    let preview = ok(root, &["diff", "1"])?;
+    assert!(preview.contains("-before") && preview.contains("+after"));
+    assert!(!preview.contains("private_value") && preview.contains("REDACTED"));
+    assert_eq!(before, ok(root, &["log"])?);
+    ok(root, &["rewind", "1"])?;
+    assert_eq!(fs::read_to_string(file)?, "before\n");
+    Ok(())
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn empty_timeline_offers_disposable_demo_without_creating_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    assert!(ok(root, &["ui", "--once"])?.contains("ghost demo --ui"));
+    assert!(!root.join(".ghostos").exists());
+    Ok(())
+}
+
+#[test]
+fn nested_agent_write_then_rewind() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let p = tmp.path();
+    fs::create_dir(p.join("src"))?;
+    fs::write(p.join("src/keep.rs"), "existing")?;
+    fs::write(
+        p.join("plan.json"),
+        r#"[{"op":"WriteFile","path":"src/新/lib.rs","content":"guarded"}]"#,
+    )?;
+    ok(p, &["apply", "plan.json"])?;
+    assert_eq!(fs::read_to_string(p.join("src/新/lib.rs"))?, "guarded");
+    ok(p, &["rewind"])?;
+    assert!(!p.join("src/新").exists());
+    assert_eq!(fs::read_to_string(p.join("src/keep.rs"))?, "existing");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_junctions_and_unsupported_actions_before_edit() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let p = tmp.path();
+    fs::write(
+        p.join("plan.json"),
+        r#"[{"op":"WriteFile","path":"new","content":"edit"},{"op":"RunShell","command":"unsupported.exe"}]"#,
+    )?;
+    assert!(!cmd(p, &["apply", "plan.json"])?.status.success());
+    assert!(!p.join("new").exists());
+    ensure!(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(p.join("link"))
+            .arg(outside.path())
+            .status()?
+            .success(),
+        "could not create disposable test junction"
+    );
+    fs::write(
+        p.join("plan.json"),
+        r#"[{"op":"WriteFile","path":"link/out","content":"edit"}]"#,
+    )?;
+    assert!(!cmd(p, &["apply", "plan.json"])?.status.success());
+    assert!(!cmd(p, &["checkpoint"])?.status.success());
+    assert!(!outside.path().join("out").exists());
+    fs::remove_dir(p.join("link"))?;
+    Ok(())
+}
+
+#[test]
+fn watch_audits_idle_workspace_without_duplicate_checkpoints() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let root = t.path();
+    fs::write(root.join("original"), "data")?;
+    let out = ok(
+        root,
+        &[
+            "watch",
+            "--backend",
+            "poll",
+            "--poll-ms",
+            "100",
+            "--verify-every",
+            "1",
+            "--max-polls",
+            "1",
+        ],
+    )?;
+    assert!(out.contains("reason=audit") && out.contains("changed=false"));
+    assert!(out.contains("watch stopped checkpoints=1"));
+    assert!(!cmd(root, &["watch", "--verify-every", "0"])?
+        .status
+        .success());
+    Ok(())
+}
+
+#[test]
+fn incremental_diff_reads_each_backing_tree_and_omits_deleted_files() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let root = t.path();
+    for i in 0..140 {
+        fs::write(root.join(format!("f{i}")), "base text\n")?;
+    }
+    ok(root, &["checkpoint"])?;
+    fs::write(root.join("f1"), "patched text\n")?;
+    fs::remove_file(root.join("f2"))?;
+    let saved = ok(root, &["checkpoint"])?;
+    assert!(saved.contains("incremental=true patch_files=1"));
+    for i in 0..3 {
+        fs::write(root.join(format!("f{i}")), "live text\n")?;
+    }
+    let diff = ok(root, &["diff", "2"])?;
+    assert!(
+        diff.contains("-patched text") && diff.matches("-base text").count() == 1,
+        "{diff}"
+    );
+    ok(root, &["rewind", "2"])?;
+    assert_eq!(fs::read_to_string(root.join("f1"))?, "patched text\n");
+    assert!(!root.join("f2").exists());
+    Ok(())
+}
+
+#[test]
+fn status_without_history_is_read_only() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    assert!(ok(t.path(), &["status"])?.contains("pending=none"));
+    assert!(!t.path().join(".ghostos").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+fn limited_write(root: &Path, args: &[&str], limit: usize) -> Result<Output> {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ghost"));
+    command.args(args).current_dir(root).stdin(Stdio::null());
+    // SAFETY: only async-signal-safe calls in the forked child. Neither
+    // resource limits nor signal handlers in the parent are changed.
+    unsafe {
+        command.pre_exec(move || {
+            let cap = libc::rlimit {
+                rlim_cur: limit as libc::rlim_t,
+                rlim_max: limit as libc::rlim_t,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &cap) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(command.output()?)
+}
+
+#[cfg(unix)]
+#[test]
+fn file_limit_during_checkpoint_keeps_prior_history_and_recovers_once() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let live = root.join("a");
+    fs::write(&live, "first")?;
+    ok(root, &["checkpoint"])?;
+    let ledger = root.join(".ghostos/ledger.jsonl");
+    let before = fs::read(&ledger)?;
+    fs::write(&live, "next")?;
+    let failed = limited_write(root, &["checkpoint"], before.len() + 40)?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8(failed.stderr)?.contains("cannot stage ledger"));
+    for _ in 0..2 {
+        assert!(ok(root, &["status"])?.contains("pending=checkpoint"));
+        assert_eq!(fs::read(&ledger)?, before);
+        assert_eq!(fs::read(&live)?, b"next");
+    }
+    assert!(ok(root, &["checkpoint"])?.contains("step=3 "));
+    let log = ok(root, &["log"])?;
+    assert_eq!(log.matches("interrupted").count(), 1);
+    assert!(log.contains("unknown\tinterrupted"));
+    assert!(fs::read(&ledger)?.starts_with(&before));
+    assert!(ok(root, &["status"])?.contains("pending=none"));
+    fs::write(&live, "newer")?;
+    ok(root, &["rewind", "2"])?;
+    assert_eq!(fs::read(&live)?, b"next");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn file_limit_after_moves_blocks_new_edits_until_explicit_retry() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let live = root.join("a");
+    fs::write(&live, "first")?;
+    ok(root, &["checkpoint"])?;
+    let ledger = root.join(".ghostos/ledger.jsonl");
+    let before = fs::read(&ledger)?;
+    fs::write(&live, "next")?;
+    let failed = limited_write(root, &["rewind", "1"], before.len() + 40)?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8(failed.stderr)?.contains("ledger commit failed"));
+    assert_eq!(fs::read(&live)?, b"first");
+    assert!(ok(root, &["status"])?.contains("pending=rewind"));
+    assert!(!cmd(root, &["checkpoint"])?.status.success());
+    assert_eq!(fs::read(&ledger)?, before);
+    let saved = fs::read_dir(root.join(".ghostos/snapshots"))?
+        .flatten()
+        .flat_map(|entry| [entry.path().join("old/a"), entry.path().join("new/a")])
+        .find(|p| fs::read(p).is_ok_and(|bytes| bytes == b"next"));
+    let saved = saved.ok_or_else(|| anyhow::anyhow!("prior file missing"))?;
+    ok(root, &["rewind", "1"])?;
+    assert_eq!(fs::read(saved)?, b"next");
+    assert_eq!(ok(root, &["log"])?.matches("rewound").count(), 1);
+    assert!(ok(root, &["status"])?.contains("pending=none"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn file_limit_on_unchanged_rewind_keeps_history_without_pending_moves() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let live = root.join("a");
+    fs::write(&live, "unchanged")?;
+    ok(root, &["checkpoint"])?;
+    let ledger = root.join(".ghostos/ledger.jsonl");
+    let before = fs::read(&ledger)?;
+    let failed = limited_write(root, &["rewind", "1"], before.len() + 40)?;
+    assert!(!failed.status.success());
+    assert_eq!(fs::read(&ledger)?, before);
+    assert_eq!(fs::read(&live)?, b"unchanged");
+    assert!(ok(root, &["status"])?.contains("pending=none"));
+    assert_eq!(fs::read_dir(root.join(".ghostos/snapshots"))?.count(), 1);
+    assert!(ok(root, &["rewind", "1"])?.contains("restored=0"));
+    assert_eq!(ok(root, &["log"])?.matches("rewound").count(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn packed_cli_preview_reuse_and_rewind() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let path = root.join("file");
+    fs::write(&path, "before packed\n")?;
+    let result = ok(root, &["checkpoint", "--pack-base"])?;
+    assert!(result.contains("packed_base=true") && result.contains("cow=false"));
+    assert!(ok(root, &["checkpoint"])?.contains("reuse=true"));
+    fs::write(&path, "after packed\n")?;
+    let diff = ok(root, &["diff", "2"])?;
+    assert!(
+        diff.contains("-before packed") && diff.contains("+after packed"),
+        "{diff}"
+    );
+    ok(root, &["rewind", "2"])?;
+    assert_eq!(fs::read(&path)?, b"before packed\n");
     Ok(())
 }

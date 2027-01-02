@@ -19,7 +19,13 @@ pub fn run(parent: &Path) -> Result<()> {
     println!(
         "64 files | logical={} B | backend={} | snapshot+verify={:.3} ms",
         s.bytes(),
-        if s.cow { "APFS CoW" } else { "shadow" },
+        if !s.cow {
+            "shadow"
+        } else if cfg!(target_os = "linux") {
+            "FICLONE"
+        } else {
+            "APFS CoW"
+        },
         snap.as_secs_f64() * 1000.
     );
     println!(
@@ -44,6 +50,7 @@ pub fn run(parent: &Path) -> Result<()> {
         spawned_pids: vec![],
         exit_code: Some(0),
         latency_ms: snap.as_millis(),
+        timing: Some(s.timing(snap, snap)),
         status: "fixture".into(),
     })?;
     let start = Instant::now();
@@ -78,7 +85,7 @@ pub fn run(parent: &Path) -> Result<()> {
         black_box(tree.compact()?);
     }
     println!(
-        "AX JSON (101 synthetic nodes, {size} B, 500 iterations) mean={:.3} us",
+        "AX JSON (101 synthetic nodes, {size} B, 500 iterations) mean={:.3} µs",
         start.elapsed().as_secs_f64() * 1e6 / 500.
     );
     let start = Instant::now();
@@ -86,7 +93,7 @@ pub fn run(parent: &Path) -> Result<()> {
         black_box(FastPathRouter.route(black_box("check port 8080")));
     }
     println!(
-        "FastPath (10000 iterations) mean={:.3} us",
+        "FastPath (10000 iterations) mean={:.3} µs",
         start.elapsed().as_secs_f64() * 100.
     );
     Ok(())

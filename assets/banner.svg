@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title" viewBox="0 0 1280 360" width="1280" height="360">
+<title id="title">GhostOS · The Git for your computer</title>
+<defs>
+<radialGradient id="glow" cx="23%" cy="45%" r="80%"><stop stop-color="#164542"/><stop offset="1" stop-color="#0b1424"/></radialGradient>
+<clipPath id="clip"><rect width="1280" height="360" rx="28"/></clipPath>
+</defs>
+<g clip-path="url(#clip)">
+<rect width="1280" height="360" fill="url(#glow)"/>
+<g stroke="#a1d6f4" opacity=".06"><path d="M0 0V360" /><path d="M40 0V360" /><path d="M80 0V360" /><path d="M120 0V360" /><path d="M160 0V360" /><path d="M200 0V360" /><path d="M240 0V360" /><path d="M280 0V360" /><path d="M320 0V360" /><path d="M360 0V360" /><path d="M400 0V360" /><path d="M440 0V360" /><path d="M480 0V360" /><path d="M520 0V360" /><path d="M560 0V360" /><path d="M600 0V360" /><path d="M640 0V360" /><path d="M680 0V360" /><path d="M720 0V360" /><path d="M760 0V360" /><path d="M800 0V360" /><path d="M840 0V360" /><path d="M880 0V360" /><path d="M920 0V360" /><path d="M960 0V360" /><path d="M1000 0V360" /><path d="M1040 0V360" /><path d="M1080 0V360" /><path d="M1120 0V360" /><path d="M1160 0V360" /><path d="M1200 0V360" /><path d="M1240 0V360" /><path d="M1280 0V360" /><path d="M0 0H1280"/><path d="M0 40H1280"/><path d="M0 80H1280"/><path d="M0 120H1280"/><path d="M0 160H1280"/><path d="M0 200H1280"/><path d="M0 240H1280"/><path d="M0 280H1280"/><path d="M0 320H1280"/><path d="M0 360H1280"/></g>
+<g fill="none" stroke="#2d4661" stroke-width="4"><path d="M854 201h135q40 0 40-40V98q0-32 32-32h220M932 201h350"/><path stroke="#60f2c9" d="M940 201h63q26 0 52 26l40 40q18 18 47 18h150"/></g>
+<g fill="#0b1424" stroke="#6985a5" stroke-width="5"><circle cx="1116" cy="66" r="11"/><circle cx="1176" cy="201" r="11"/><circle cx="981" cy="201" r="12" stroke="#60f2c9"/></g>
+<circle cx="1193" cy="285" r="27" fill="#60f2c9" opacity=".15"/><circle cx="1193" cy="285" r="12" fill="#60f2c9"/>
+<g transform="translate(82 52)"><rect x="6" y="6" width="244" height="244" rx="66" fill="#0b1424" stroke="#314864" stroke-width="4"/>
+<path d="M73 77a83 83 0 1 1-8 93" fill="none" stroke="#62f7cb" stroke-width="13" stroke-linecap="round"/>
+<path d="m74 40-3 39 39-5" fill="none" stroke="#62f7cb" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M79 165v-48a49 49 0 0 1 98 0v48q0 15-13 9l-13-8-17 11q-6 4-12 0l-17-11-13 8q-13 6-13-9" fill="#f5f9ff"/>
+<path d="m101 105 18 16-18 16m32 0h21" fill="none" stroke="#10192c" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/></g>
+<g font-family="Helvetica,Arial,sans-serif"><text x="395" y="96" fill="#6ef7cc" font-size="20" font-weight="bold" letter-spacing="5">CHECKPOINT   /   REWIND</text>
+<text x="390" y="207" fill="#f5f9ff" font-weight="bold" font-size="118" letter-spacing="-6">GhostOS</text>
+<text x="395" y="270" fill="#c2d4e8" font-size="39" letter-spacing="-1">The Git for your computer</text></g></g>
+</svg>

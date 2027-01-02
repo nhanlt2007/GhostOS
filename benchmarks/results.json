@@ -1,0 +1,632 @@
+[
+  {
+    "files": 1000,
+    "round": 1,
+    "method": "Git",
+    "snapshot_ns": 70783209,
+    "rewind_ns": 57730458
+  },
+  {
+    "files": 1000,
+    "round": 1,
+    "method": "cp -r",
+    "snapshot_ns": 376962333,
+    "rewind_ns": 521539083
+  },
+  {
+    "files": 1000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 162784083,
+    "rewind_ns": 70760333
+  },
+  {
+    "files": 1000,
+    "round": 2,
+    "method": "cp -r",
+    "snapshot_ns": 358401208,
+    "rewind_ns": 531195458
+  },
+  {
+    "files": 1000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 157499500,
+    "rewind_ns": 73677250
+  },
+  {
+    "files": 1000,
+    "round": 2,
+    "method": "Git",
+    "snapshot_ns": 67019792,
+    "rewind_ns": 53415833
+  },
+  {
+    "files": 1000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 150363959,
+    "rewind_ns": 73159375
+  },
+  {
+    "files": 1000,
+    "round": 3,
+    "method": "Git",
+    "snapshot_ns": 66217208,
+    "rewind_ns": 50736000
+  },
+  {
+    "files": 1000,
+    "round": 3,
+    "method": "cp -r",
+    "snapshot_ns": 359790333,
+    "rewind_ns": 513509833
+  },
+  {
+    "files": 1000,
+    "round": 4,
+    "method": "Git",
+    "snapshot_ns": 71239625,
+    "rewind_ns": 49332541
+  },
+  {
+    "files": 1000,
+    "round": 4,
+    "method": "cp -r",
+    "snapshot_ns": 373369917,
+    "rewind_ns": 547312375
+  },
+  {
+    "files": 1000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 151789542,
+    "rewind_ns": 73609041
+  },
+  {
+    "files": 1000,
+    "round": 5,
+    "method": "cp -r",
+    "snapshot_ns": 372509333,
+    "rewind_ns": 599525125
+  },
+  {
+    "files": 1000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 153794750,
+    "rewind_ns": 73327792
+  },
+  {
+    "files": 1000,
+    "round": 5,
+    "method": "Git",
+    "snapshot_ns": 65766500,
+    "rewind_ns": 53790917
+  },
+  {
+    "files": 1000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 147967084,
+    "rewind_ns": 75367417
+  },
+  {
+    "files": 1000,
+    "round": 6,
+    "method": "Git",
+    "snapshot_ns": 65071583,
+    "rewind_ns": 47393667
+  },
+  {
+    "files": 1000,
+    "round": 6,
+    "method": "cp -r",
+    "snapshot_ns": 373138917,
+    "rewind_ns": 521498291
+  },
+  {
+    "files": 1000,
+    "round": 7,
+    "method": "Git",
+    "snapshot_ns": 65700625,
+    "rewind_ns": 49561125
+  },
+  {
+    "files": 1000,
+    "round": 7,
+    "method": "cp -r",
+    "snapshot_ns": 380833125,
+    "rewind_ns": 543019959
+  },
+  {
+    "files": 1000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 160119000,
+    "rewind_ns": 72549875
+  },
+  {
+    "files": 1000,
+    "round": 8,
+    "method": "cp -r",
+    "snapshot_ns": 454064250,
+    "rewind_ns": 750825458
+  },
+  {
+    "files": 1000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 166019542,
+    "rewind_ns": 79095458
+  },
+  {
+    "files": 1000,
+    "round": 8,
+    "method": "Git",
+    "snapshot_ns": 62906375,
+    "rewind_ns": 48522625
+  },
+  {
+    "files": 1000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 141370833,
+    "rewind_ns": 79316750
+  },
+  {
+    "files": 1000,
+    "round": 9,
+    "method": "Git",
+    "snapshot_ns": 60880125,
+    "rewind_ns": 49477334
+  },
+  {
+    "files": 1000,
+    "round": 9,
+    "method": "cp -r",
+    "snapshot_ns": 426288667,
+    "rewind_ns": 576621666
+  },
+  {
+    "files": 1000,
+    "round": 10,
+    "method": "Git",
+    "snapshot_ns": 65309917,
+    "rewind_ns": 48865667
+  },
+  {
+    "files": 1000,
+    "round": 10,
+    "method": "cp -r",
+    "snapshot_ns": 367779000,
+    "rewind_ns": 499356917
+  },
+  {
+    "files": 1000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 152749708,
+    "rewind_ns": 85749375
+  },
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "Git",
+    "snapshot_ns": 85879792,
+    "rewind_ns": 66371208
+  },
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "cp -r",
+    "snapshot_ns": 1877820458,
+    "rewind_ns": 2951873708
+  },
+  {
+    "files": 5000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 838582375,
+    "rewind_ns": 331422500
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "cp -r",
+    "snapshot_ns": 2318979375,
+    "rewind_ns": 3044093458
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 740456292,
+    "rewind_ns": 270966208
+  },
+  {
+    "files": 5000,
+    "round": 2,
+    "method": "Git",
+    "snapshot_ns": 84027333,
+    "rewind_ns": 65643625
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 639279875,
+    "rewind_ns": 257262000
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "Git",
+    "snapshot_ns": 84963041,
+    "rewind_ns": 76460042
+  },
+  {
+    "files": 5000,
+    "round": 3,
+    "method": "cp -r",
+    "snapshot_ns": 1851491375,
+    "rewind_ns": 2503989375
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "Git",
+    "snapshot_ns": 96458916,
+    "rewind_ns": 74681583
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "cp -r",
+    "snapshot_ns": 2514785125,
+    "rewind_ns": 2842929834
+  },
+  {
+    "files": 5000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 664774833,
+    "rewind_ns": 265690750
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "cp -r",
+    "snapshot_ns": 1813973250,
+    "rewind_ns": 2532959041
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 654200791,
+    "rewind_ns": 268010458
+  },
+  {
+    "files": 5000,
+    "round": 5,
+    "method": "Git",
+    "snapshot_ns": 112901041,
+    "rewind_ns": 83406584
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 785078500,
+    "rewind_ns": 303154959
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "Git",
+    "snapshot_ns": 85934500,
+    "rewind_ns": 90769459
+  },
+  {
+    "files": 5000,
+    "round": 6,
+    "method": "cp -r",
+    "snapshot_ns": 2134473833,
+    "rewind_ns": 2861687750
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "Git",
+    "snapshot_ns": 84783459,
+    "rewind_ns": 69461333
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "cp -r",
+    "snapshot_ns": 2403293750,
+    "rewind_ns": 3401095458
+  },
+  {
+    "files": 5000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 683636667,
+    "rewind_ns": 269558166
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "cp -r",
+    "snapshot_ns": 2070299541,
+    "rewind_ns": 2664745833
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 512766292,
+    "rewind_ns": 196878250
+  },
+  {
+    "files": 5000,
+    "round": 8,
+    "method": "Git",
+    "snapshot_ns": 53551125,
+    "rewind_ns": 40032792
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 458688417,
+    "rewind_ns": 191747958
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "Git",
+    "snapshot_ns": 47986750,
+    "rewind_ns": 41151709
+  },
+  {
+    "files": 5000,
+    "round": 9,
+    "method": "cp -r",
+    "snapshot_ns": 1019122417,
+    "rewind_ns": 1553559209
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "Git",
+    "snapshot_ns": 47324584,
+    "rewind_ns": 37360709
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "cp -r",
+    "snapshot_ns": 925186083,
+    "rewind_ns": 1525145500
+  },
+  {
+    "files": 5000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 430922750,
+    "rewind_ns": 181108417
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "Git",
+    "snapshot_ns": 66174792,
+    "rewind_ns": 60181708
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "cp -r",
+    "snapshot_ns": 2291219417,
+    "rewind_ns": 3319686459
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 994537000,
+    "rewind_ns": 384970291
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "cp -r",
+    "snapshot_ns": 2196505834,
+    "rewind_ns": 3148925292
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 942041375,
+    "rewind_ns": 445589084
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "Git",
+    "snapshot_ns": 63244750,
+    "rewind_ns": 54964459
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 875271125,
+    "rewind_ns": 402710375
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "Git",
+    "snapshot_ns": 60976792,
+    "rewind_ns": 53238250
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "cp -r",
+    "snapshot_ns": 2011759292,
+    "rewind_ns": 2979305833
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "Git",
+    "snapshot_ns": 67847083,
+    "rewind_ns": 70426500
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "cp -r",
+    "snapshot_ns": 2156080750,
+    "rewind_ns": 3135190709
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 867100916,
+    "rewind_ns": 389704916
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "cp -r",
+    "snapshot_ns": 2027191458,
+    "rewind_ns": 3160634500
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 913903917,
+    "rewind_ns": 408344417
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "Git",
+    "snapshot_ns": 65344750,
+    "rewind_ns": 56009083
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 900008750,
+    "rewind_ns": 388705792
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "Git",
+    "snapshot_ns": 61684500,
+    "rewind_ns": 54602458
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "cp -r",
+    "snapshot_ns": 2174056167,
+    "rewind_ns": 3172346416
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "Git",
+    "snapshot_ns": 67692750,
+    "rewind_ns": 53659584
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "cp -r",
+    "snapshot_ns": 1992198250,
+    "rewind_ns": 3190436667
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 937452542,
+    "rewind_ns": 395657125
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "cp -r",
+    "snapshot_ns": 2184351292,
+    "rewind_ns": 3214198917
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 926427250,
+    "rewind_ns": 400453208
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "Git",
+    "snapshot_ns": 64846833,
+    "rewind_ns": 56819000
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 923762166,
+    "rewind_ns": 396792583
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "Git",
+    "snapshot_ns": 65374000,
+    "rewind_ns": 59231541
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "cp -r",
+    "snapshot_ns": 2071753750,
+    "rewind_ns": 3046597125
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "Git",
+    "snapshot_ns": 71634042,
+    "rewind_ns": 56617000
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "cp -r",
+    "snapshot_ns": 2061789500,
+    "rewind_ns": 2896651458
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 843233833,
+    "rewind_ns": 361982917
+  }
+]

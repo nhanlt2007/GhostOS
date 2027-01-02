@@ -1,13 +1,18 @@
 //! Non-interactive PTY sessions with bounded capture and group cleanup.
-use anyhow::{ensure, Context, Result};
+use anyhow::Result;
+use anyhow::{ensure, Context};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::{
-    io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+#[cfg(unix)]
+use std::{
+    io::{ErrorKind, Read},
+    thread,
+    time::Instant,
+};
 /// Result of one shell session.
 #[derive(Debug)]
 pub struct Output {
@@ -18,7 +23,7 @@ pub struct Output {
     /// Shell status, 124 for timeout or 130 for cancellation.
     pub exit_code: i32,
     /// Wall clock duration.
-    pub duration_ms: u128,
+    pub duration_ms: f64,
     /// Leader of the newly created process group.
     pub pid: u32,
     /// Initial working directory.
@@ -39,8 +44,39 @@ pub trait Terminal {
         cancel: &dyn Fn() -> bool,
     ) -> Result<Output>;
 }
-/// Native PTY on Unix. Each spawn creates a fresh session via setsid.
+/// Native PTY with session or Job Object cleanup.
 pub struct UnixPty;
+struct Active(std::path::PathBuf);
+impl Active {
+    fn publish(root: &Path, pid: u32) -> Result<Option<Self>> {
+        let meta = root.join(".ghostos");
+        if !meta.try_exists()? {
+            return Ok(None);
+        }
+        ghost_core::private_dir(&meta, false)?;
+        let path = meta.join("active.pid");
+        ghost_core::publish_pid(&path, pid).context("publish active terminal PID")?;
+        Ok(Some(Self(path)))
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+#[test]
+fn replaces_stale_pid_and_removes_it_on_drop() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let meta = root.path().join(".ghostos");
+    ghost_core::private_dir(&meta, true)?;
+    let path = meta.join("active.pid");
+    ghost_core::publish_pid(&path, 123456)?;
+    let active = Active::publish(root.path(), 42)?;
+    assert_eq!(std::fs::read_to_string(&path)?, "42");
+    drop(active);
+    assert!(!path.exists());
+    Ok(())
+}
 const MAX: usize = 1024 * 1024;
 #[cfg(unix)]
 struct Group {
@@ -126,6 +162,7 @@ impl Terminal for UnixPty {
             child,
             reaped: false,
         };
+        let _published = Active::publish(&cwd, pid)?;
         let mut bytes = Vec::new();
         let (exit_code, timed_out, cancelled) = loop {
             drain(&mut reader, &mut bytes)?;
@@ -154,11 +191,15 @@ impl Terminal for UnixPty {
             exit_code,
             timed_out,
             cancelled,
-            duration_ms: start.elapsed().as_millis(),
+            duration_ms: start.elapsed().as_secs_f64() * 1e3,
         })
     }
 }
-#[cfg(test)]
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::validate_command;
+#[cfg(all(unix, test))]
 mod tests {
     use super::*;
     #[test]
@@ -203,7 +244,7 @@ mod tests {
             )?;
             assert_eq!(out.cancelled, c);
             assert_eq!(out.timed_out, !c);
-            assert!(out.duration_ms < 3000);
+            assert!(out.duration_ms < 3000.0);
             for _ in 0..50 {
                 if unsafe { libc::killpg(out.pid as i32, 0) } != 0 {
                     break;

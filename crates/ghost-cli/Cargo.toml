@@ -9,7 +9,16 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["ui"]
+ui = ["dep:ratatui"]
+
 [dependencies]
+ratatui = { optional = true, version = "0.30.2", default-features = false, features = ["crossterm"] }
+crossterm = "0.29"
+similar = "2.7"
+regex.workspace = true
+serde.workspace = true
 anyhow.workspace = true
 sha2.workspace = true
 clap.workspace = true
@@ -21,7 +30,7 @@ ghost-os.workspace = true
 ghost-brain.workspace = true
 tempfile.workspace = true
 ctrlc.workspace = true
-rustix = { version = "1", features = ["fs"] }
+notify = { version = "8.2.0", default-features = false, features = ["macos_fsevent"] }
 
 [[bin]]
 name = "ghost"
@@ -31,3 +40,10 @@ path = "src/main.rs"
 name = "latency"
 path = "../../benches/latency.rs"
 harness = false
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }

@@ -1,0 +1,338 @@
+[
+  {
+    "files": 10000,
+    "round": 0,
+    "method": "GhostOS",
+    "snapshot_ns": 1183298208,
+    "rewind_ns": 409470083,
+    "backend": "full"
+  },
+  {
+    "files": 10000,
+    "round": 0,
+    "method": "Baseline",
+    "snapshot_ns": 1119555958,
+    "rewind_ns": 460179375,
+    "backend": "full"
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "Baseline",
+    "snapshot_ns": 303884041,
+    "rewind_ns": 444017708,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 1,
+    "method": "GhostOS",
+    "snapshot_ns": 270899000,
+    "rewind_ns": 335596750,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "GhostOS",
+    "snapshot_ns": 270771792,
+    "rewind_ns": 345856792,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 2,
+    "method": "Baseline",
+    "snapshot_ns": 289525583,
+    "rewind_ns": 379569708,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "Baseline",
+    "snapshot_ns": 285816250,
+    "rewind_ns": 386231583,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 3,
+    "method": "GhostOS",
+    "snapshot_ns": 287194167,
+    "rewind_ns": 361357250,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "GhostOS",
+    "snapshot_ns": 317986959,
+    "rewind_ns": 389562084,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 4,
+    "method": "Baseline",
+    "snapshot_ns": 295187917,
+    "rewind_ns": 412483000,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "Baseline",
+    "snapshot_ns": 311948709,
+    "rewind_ns": 396054250,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 5,
+    "method": "GhostOS",
+    "snapshot_ns": 281245291,
+    "rewind_ns": 367477750,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "GhostOS",
+    "snapshot_ns": 276349000,
+    "rewind_ns": 400537541,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 6,
+    "method": "Baseline",
+    "snapshot_ns": 304184791,
+    "rewind_ns": 369872584,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "Baseline",
+    "snapshot_ns": 288012833,
+    "rewind_ns": 397077083,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 7,
+    "method": "GhostOS",
+    "snapshot_ns": 274596541,
+    "rewind_ns": 366624333,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "GhostOS",
+    "snapshot_ns": 263925291,
+    "rewind_ns": 354949834,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 8,
+    "method": "Baseline",
+    "snapshot_ns": 279320625,
+    "rewind_ns": 367138500,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "Baseline",
+    "snapshot_ns": 291266167,
+    "rewind_ns": 369878542,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 9,
+    "method": "GhostOS",
+    "snapshot_ns": 276031167,
+    "rewind_ns": 369963417,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "GhostOS",
+    "snapshot_ns": 293245791,
+    "rewind_ns": 342304209,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 10,
+    "method": "Baseline",
+    "snapshot_ns": 287388000,
+    "rewind_ns": 388817333,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 11,
+    "method": "Baseline",
+    "snapshot_ns": 284935042,
+    "rewind_ns": 368887125,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 11,
+    "method": "GhostOS",
+    "snapshot_ns": 284340834,
+    "rewind_ns": 399751542,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 12,
+    "method": "GhostOS",
+    "snapshot_ns": 300976084,
+    "rewind_ns": 352376792,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 12,
+    "method": "Baseline",
+    "snapshot_ns": 288447042,
+    "rewind_ns": 365205667,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 13,
+    "method": "Baseline",
+    "snapshot_ns": 314474292,
+    "rewind_ns": 373569375,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 13,
+    "method": "GhostOS",
+    "snapshot_ns": 272353750,
+    "rewind_ns": 354159417,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 14,
+    "method": "GhostOS",
+    "snapshot_ns": 278672834,
+    "rewind_ns": 371740083,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 14,
+    "method": "Baseline",
+    "snapshot_ns": 287869750,
+    "rewind_ns": 425894958,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 15,
+    "method": "Baseline",
+    "snapshot_ns": 282544708,
+    "rewind_ns": 357155333,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 15,
+    "method": "GhostOS",
+    "snapshot_ns": 274805750,
+    "rewind_ns": 355410625,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 16,
+    "method": "GhostOS",
+    "snapshot_ns": 265546083,
+    "rewind_ns": 374012708,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 16,
+    "method": "Baseline",
+    "snapshot_ns": 299731083,
+    "rewind_ns": 365432708,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 17,
+    "method": "Baseline",
+    "snapshot_ns": 287038084,
+    "rewind_ns": 457440542,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 17,
+    "method": "GhostOS",
+    "snapshot_ns": 274922667,
+    "rewind_ns": 361288875,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 18,
+    "method": "GhostOS",
+    "snapshot_ns": 267869292,
+    "rewind_ns": 355559458,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 18,
+    "method": "Baseline",
+    "snapshot_ns": 280917333,
+    "rewind_ns": 360419666,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 19,
+    "method": "Baseline",
+    "snapshot_ns": 298991208,
+    "rewind_ns": 381821167,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 19,
+    "method": "GhostOS",
+    "snapshot_ns": 275766792,
+    "rewind_ns": 369669125,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 20,
+    "method": "GhostOS",
+    "snapshot_ns": 287009292,
+    "rewind_ns": 360677208,
+    "backend": "patch"
+  },
+  {
+    "files": 10000,
+    "round": 20,
+    "method": "Baseline",
+    "snapshot_ns": 280846958,
+    "rewind_ns": 363415792,
+    "backend": "patch"
+  }
+]

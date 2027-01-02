@@ -1,9 +1,14 @@
 //! Action protocol, conservative execution policy and hash-linked timeline.
+pub mod firewall;
+#[cfg(windows)]
+pub mod windows;
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -132,13 +137,35 @@ pub fn resolve(root: &Path, path: &Path) -> Result<PathBuf> {
         !path.as_os_str().is_empty() && !reserved(path),
         "empty or reserved path"
     );
+    #[cfg(windows)]
+    {
+        // Joining onto a verbatim Windows root can normalize ".." before
+        // the ancestor checks. Validate the original components first.
+        for component in path.components() {
+            match component {
+                Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    ensure!(windows::valid_component(&name), "ambiguous Windows path");
+                }
+                Component::CurDir => {}
+                _ => anyhow::bail!("relative path without traversal required"),
+            }
+        }
+    }
     let full = root.join(path);
     let mut current = PathBuf::new();
     for c in full.components() {
         ensure!(c != Component::ParentDir, "parent traversal denied");
         current.push(c);
+        // A drive or UNC prefix alone is not a directory. Inspect the
+        // volume root next, then every ancestor including the workspace.
+        if matches!(c, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&current) {
             Ok(m) => {
+                #[cfg(windows)]
+                ensure!(m.file_attributes() & 0x400 == 0, "reparse point refused");
                 ensure!(!m.is_symlink(), "symlink denied: {}", current.display());
                 if current == full {
                     ensure!(m.is_file(), "expected regular file");
@@ -219,7 +246,7 @@ impl SafetyPolicy<'_> {
                 } else if trusted_command(command) {
                     Allow
                 } else {
-                    review("unrestricted shell can delete files, use privileges, access the network or leave this workspace")
+                    review(firewall::risk(command))
                 }
             }
             Action::UiFocus { .. } | Action::UiType { .. } | Action::UiClick { .. } => {
@@ -259,6 +286,14 @@ impl Action {
             }
         };
         match self {
+            Self::RunShell { command }
+                if matches!(
+                    command.as_str(),
+                    "pwd" | "ls" | "ls -la" | "rm -rf src/" | "cargo test" | "npm test" | "pytest"
+                ) =>
+            {
+                self.clone()
+            }
             Self::RunShell { .. } => Self::RunShell {
                 command: "[redacted]".into(),
             },
@@ -279,6 +314,21 @@ impl Action {
             },
         }
     }
+}
+/// High resolution measurements. Absent in pre-1.0 histories.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Timing {
+    /// Total wall time before committing the event.
+    pub elapsed_ns: u64,
+    /// Time spent preparing the checkpoint.
+    pub checkpoint_ns: u64,
+    /// Storage implementation actually used.
+    pub backend: String,
+    /// Exclusive file payload bytes reported by the filesystem.
+    pub private_bytes: Option<u64>,
+    /// Full managed tree at action completion. Omit on old events to preserve their hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_sha256: Option<String>,
 }
 /// One auditable timeline event. A rewind references the original snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,8 +351,19 @@ pub struct StepRecord {
     pub exit_code: Option<i32>,
     /// Total elapsed milliseconds.
     pub latency_ms: u128,
+    /// Sub-millisecond measurements from new writers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<Timing>,
     /// Lifecycle result.
     pub status: String,
+}
+impl StepRecord {
+    /// Elapsed milliseconds including the fractional precision available in the record.
+    pub fn ms(&self) -> f64 {
+        self.timing
+            .as_ref()
+            .map_or(self.latency_ms as f64, |t| t.elapsed_ns as f64 / 1e6)
+    }
 }
 /// Current epoch timestamp in milliseconds.
 pub fn now() -> Result<u128> {
@@ -324,12 +385,37 @@ fn digest(record: &StepRecord, previous: &str) -> Result<String> {
 }
 /// Open a private single-link metadata file without following its final component.
 pub fn internal_file(path: &Path, create: bool) -> Result<File> {
+    open_metadata(path, create, false)
+}
+
+/// Publish an active process ID. Validate the handle before truncating stale data.
+pub fn publish_pid(path: &Path, pid: u32) -> Result<()> {
+    // Windows append-only handles cannot change the end of file.
+    let mut file = open_metadata(path, true, true)?;
+    file.set_len(0)?;
+    write!(file, "{pid}")?;
+    Ok(())
+}
+
+fn open_metadata(path: &Path, create: bool, rewrite: bool) -> Result<File> {
     let mut opt = OpenOptions::new();
-    opt.read(true).append(create).create(create);
+    opt.read(true)
+        .write(rewrite)
+        .append(create && !rewrite)
+        .create(create);
     #[cfg(unix)]
     opt.mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    opt.custom_flags(0x00200000);
     let file = opt.open(path)?;
+    #[cfg(windows)]
+    ensure!(
+        file.metadata()?.file_attributes() & 0x400 == 0,
+        "reparse point refused"
+    );
+    #[cfg(windows)]
+    windows::check_file(&file)?;
     let m = file.metadata()?;
     ensure!(m.is_file(), "invalid metadata file");
     #[cfg(unix)]
@@ -342,6 +428,9 @@ pub fn internal_file(path: &Path, create: bool) -> Result<File> {
 /// Only accept real directories for internal state.
 pub fn directory(path: &Path, create: bool) -> Result<()> {
     if create {
+        #[cfg(windows)]
+        let b = fs::DirBuilder::new();
+        #[cfg(unix)]
         let mut b = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -354,6 +443,11 @@ pub fn directory(path: &Path, create: bool) -> Result<()> {
             }
         }
     }
+    #[cfg(windows)]
+    ensure!(
+        path.symlink_metadata()?.file_attributes() & 0x400 == 0,
+        "reparse point refused"
+    );
     ensure!(
         path.symlink_metadata()?.is_dir(),
         "unsafe directory {}",
@@ -374,6 +468,22 @@ pub fn private_dir(path: &Path, create: bool) -> Result<()> {
     }
     Ok(())
 }
+/// Flush the containing directory after publishing a recovery record on Unix.
+/// Windows uses the file flush and same-directory replacement instead.
+pub fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        dir.sync_all()?;
+    }
+    #[cfg(windows)]
+    directory(path, false)?;
+    Ok(())
+}
+
 const LEDGER_BYTES: u64 = 32 * 1024 * 1024;
 /// A locked JSONL log. Each digest commits to the preceding line.
 pub struct StateLedger(PathBuf);
@@ -382,7 +492,16 @@ impl StateLedger {
     pub fn new(root: &Path) -> Self {
         Self(root.join(".ghostos"))
     }
-    fn decode(file: &File) -> Result<(Vec<StepRecord>, String)> {
+    fn contents(&self) -> Result<String> {
+        let path = self.0.join("ledger.jsonl");
+        match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            other => {
+                other?;
+            }
+        }
+        let file = internal_file(&path, false)?;
+        fs2::FileExt::lock_shared(&file)?;
         let mut bytes = String::new();
         file.take(LEDGER_BYTES + 1).read_to_string(&mut bytes)?;
         ensure!(bytes.len() as u64 <= LEDGER_BYTES, "ledger exceeds 32 MiB");
@@ -390,6 +509,9 @@ impl StateLedger {
             bytes.is_empty() || bytes.ends_with('\n'),
             "partial ledger tail"
         );
+        Ok(bytes)
+    }
+    fn decode(bytes: &str) -> Result<(Vec<StepRecord>, String)> {
         let mut records = Vec::new();
         let mut prev = String::new();
         for (i, line) in bytes.lines().enumerate() {
@@ -411,20 +533,27 @@ impl StateLedger {
             return Ok(vec![]);
         }
         private_dir(&self.0, false)?;
-        let path = self.0.join("ledger.jsonl");
-        if !path.try_exists()? {
-            return Ok(vec![]);
-        }
-        let file = internal_file(&path, false)?;
-        file.lock_shared()?;
-        Ok(Self::decode(&file)?.0)
+        Ok(Self::decode(&self.contents()?)?.0)
     }
-    /// Serialize a line under an exclusive lock and sync it to disk.
+    /// Publish a complete, validated JSONL generation. The lock is separate
+    /// from the replaced inode so concurrent appenders cannot lose an entry.
     pub fn append(&self, record: StepRecord) -> Result<()> {
+        self.publish(record, |file, prefix, entry| {
+            file.write_all(prefix)?;
+            file.write_all(entry)?;
+            file.sync_all()
+        })
+    }
+    fn publish(
+        &self,
+        record: StepRecord,
+        write: impl FnOnce(&mut File, &[u8], &[u8]) -> std::io::Result<()>,
+    ) -> Result<()> {
         private_dir(&self.0, true)?;
-        let mut file = internal_file(&self.0.join("ledger.jsonl"), true)?;
-        file.lock()?;
-        let (records, previous) = Self::decode(&file)?;
+        let lock = internal_file(&self.0.join("ledger.lock"), true)?;
+        fs2::FileExt::lock_exclusive(&lock)?;
+        let prefix = self.contents()?;
+        let (records, previous) = Self::decode(&prefix)?;
         ensure!(
             record.step_id == records.len() as u64 + 1,
             "stale ledger sequence"
@@ -442,17 +571,56 @@ impl StateLedger {
         })?;
         bytes.push(b'\n');
         ensure!(
-            file.metadata()?.len() + bytes.len() as u64 <= LEDGER_BYTES,
+            (prefix.len() + bytes.len()) as u64 <= LEDGER_BYTES,
             "ledger limit reached"
         );
-        file.write_all(&bytes)?;
-        file.sync_data()?;
+        let mut staged = tempfile::Builder::new()
+            .prefix(".ledger-")
+            .tempfile_in(&self.0)?;
+        write(staged.as_file_mut(), prefix.as_bytes(), &bytes)
+            .context("cannot stage ledger, existing history unchanged")?;
+        staged
+            .persist(self.0.join("ledger.jsonl"))
+            .map_err(|e| e.error)
+            .context("cannot publish ledger")?;
+        sync_directory(&self.0).context("ledger published but directory sync failed")?;
         Ok(())
     }
 }
 #[cfg(test)]
+mod ledger_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn resolve_canonical_windows_paths_without_normalizing_traversal() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let existing = root.join("a.txt");
+        fs::write(&existing, "test")?;
+        assert_eq!(resolve(&root, Path::new("a.txt"))?, existing);
+        assert_eq!(
+            resolve(&root, Path::new("src/Cargo.toml"))?,
+            root.join("src").join("Cargo.toml")
+        );
+        for bad in [
+            r"..\outside",
+            "src/../a.txt",
+            r"\outside",
+            r"C:\outside",
+            "C:outside",
+            "a.txt:stream",
+            "GHOSTO~1/history",
+            "con.txt",
+            "lPt1",
+            ".env.",
+            ".ghostos /ledger.jsonl",
+        ] {
+            assert!(resolve(&root, Path::new(bad)).is_err(), "{bad}");
+        }
+        Ok(())
+    }
     #[test]
     fn reject_unreviewed_execution_configuration() -> Result<()> {
         let t = tempfile::tempdir()?;

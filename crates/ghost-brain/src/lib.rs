@@ -149,15 +149,22 @@ fn plan_schema(extended: bool) -> Value {
 /// Decode a reviewed JSON plan. Unknown operations and additional fields are rejected.
 pub fn decode_plan(s: &str) -> Result<Vec<Action>> {
     ensure!(s.len() <= 1_048_576, "plan too large");
-    let actions: Vec<Action> =
+    let mut actions: Vec<Action> =
         serde_json::from_str(s).context("expected JSON array of typed actions")?;
     ensure!((1..=32).contains(&actions.len()), "expected 1..32 actions");
     let mut writes = std::collections::HashSet::new();
-    for a in &actions {
+    for a in &mut actions {
         if let Action::ReadFile { path }
         | Action::WriteFile { path, .. }
         | Action::DeleteFile { path } = a
         {
+            // JSON plans use either separator on Windows. Only translate
+            // separators, so repeated separators and dot segments still fail.
+            #[cfg(windows)]
+            {
+                let raw = path.to_str().context("non-UTF8 plan path")?;
+                *path = raw.replace('/', "\\").into();
+            }
             let normalized: std::path::PathBuf = path.components().collect();
             ensure!(
                 path.file_name().is_some()
@@ -240,7 +247,7 @@ impl ModelBackend for LocalOpenAiClient {
             messages.push(json!({"role":"user","content":user}));
             messages.push(json!({"role":"assistant","content":assistant}));
         }
-        messages.push(json!({"role":"user","content":task}));
+        messages.push(json!({"role":"user","content":ghost_core::firewall::redact(task)}));
         let response=agent.post(&self.url).send_json(json!({
             "model":self.model,"temperature":0,"stream":false,"max_tokens":4096,
             "response_format":{"type":"json_schema","json_schema":{"name":"ghost_plan","strict":true,"schema":plan_schema(self.extended)}},
@@ -280,6 +287,33 @@ impl ModelBackend for LocalOpenAiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plan_paths_preserve_unicode_and_reject_ambiguity() -> Result<()> {
+        let read = |path: &str| decode_plan(&json!([{"op":"ReadFile","path":path}]).to_string());
+        let actions = read("src/新/lib.rs")?;
+        let expected: std::path::PathBuf = ["src", "新", "lib.rs"].iter().collect();
+        assert!(matches!(&actions[0], Action::ReadFile { path } if path == &expected));
+        for bad in [
+            "src//lib.rs",
+            "src/./lib.rs",
+            "src/../lib.rs",
+            "src/lib.rs/",
+            "src/\nlib.rs",
+        ] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        #[cfg(windows)]
+        {
+            assert!(read(r"src\新\lib.rs").is_ok());
+            assert!(read(r"src\/lib.rs").is_err());
+            let duplicate = json!([
+                {"op":"WriteFile","path":"src/File.rs","content":"first"},
+                {"op":"WriteFile","path":r"SRC\file.rs","content":"second"}
+            ]);
+            assert!(decode_plan(&duplicate.to_string()).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn refuses_incomplete_plans_and_cloud_models() {
         let response = json!({"choices":[{"finish_reason":"length","message":{"content":r#"[{"op":"ReadFile","path":"a"}]"#}}]});
